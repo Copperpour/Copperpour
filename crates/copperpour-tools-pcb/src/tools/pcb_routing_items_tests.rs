@@ -7,7 +7,7 @@ use crate::tools::pcb_board::board_mock::{
     board_document, spawn_kicad_holding_board_with_reply_override,
 };
 use copperpour_ipc::proto::kiapi::board::commands as board_commands;
-use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Net, NetCode};
+use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Group, Net, NetCode};
 use copperpour_ipc::proto::kiapi::common::commands;
 use copperpour_ipc::proto::kiapi::common::types::{
     Distance, ItemHeader, ItemRequestStatus, Kiid, Vector2,
@@ -79,6 +79,9 @@ pub(crate) struct State {
     pub(crate) untyped_inventory: bool,
     /// KiCad answers `GetNets` with no payload at all.
     pub(crate) untyped_nets: bool,
+    pub(crate) groups: Vec<Group>,
+    /// KiCad answers the `GetItems` for groups with no payload at all.
+    pub(crate) untyped_groups: bool,
     /// KiCad's `GetItems` reply names another board in its header.
     pub(crate) other_board_inventory: bool,
     /// KiCad's `GetItemsById` reply names another board in its header.
@@ -389,11 +392,17 @@ fn answer(
         "GetItems" if state.untyped_inventory => None,
         "GetItems" => {
             let request = commands::GetItems::decode(bytes).unwrap();
+            let groups = request.types.contains(&(Kot::KotPcbGroup as i32));
+            if groups && state.untyped_groups {
+                return None;
+            }
+            let groups = state.groups.iter().filter(|_| groups);
             let items = state
                 .items
                 .values()
                 .filter(|item| request.types.contains(&(kind_of(item) as i32)))
                 .map(Item::pack)
+                .chain(groups.map(|group| pack_any(group, "kiapi.board.types.Group")))
                 .collect();
             Some(items_response_naming(
                 state

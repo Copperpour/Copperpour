@@ -351,7 +351,8 @@ pub fn tools() -> Vec<ToolDef> {
              'REF**': without it, a shared reference is refused as ambiguous_target naming each \
              KIID). A renamed footprint with no symbol link that takes a reference the \
              schematic uses is adopted by the next update_pcb_from_schematic, which matches it by \
-             reference, as KiCad's Update PCB does. Every property not named is kept. One KiCad undo step; the result is a \
+             reference, as KiCad's Update PCB does. locked false is refused (plan_blocked) for a \
+             footprint in a locked group: unlock the group in KiCad first. Every property not named is kept. One KiCad undo step; the result is a \
              fresh readback by KIID of what the board holds, and a readback that does not match \
              the request is reported as an error rather than success. This edit sends the whole \
              footprint over IPC and can drop symbol-unit mappings on KiCad 10.0–10.0.7. Rule areas \

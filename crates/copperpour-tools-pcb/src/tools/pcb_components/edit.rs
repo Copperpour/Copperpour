@@ -82,18 +82,30 @@ pub(super) async fn handle_edit_component(
         });
     }
     let outcome = ipc!(ctx, args, edit_failure_result, |c, document| {
-        match crate::tools::pcb_footprint_update::refuse_owned_groups(
+        if let Some(refused) = crate::tools::pcb_footprint_update::refuse_owned_groups(
             c,
             &document,
             "edit_component",
             "edit",
             Some(&[live_reference.as_str()]),
         )? {
-            Some(refused) => Ok(Err(refused)),
-            None => c
-                .edit_footprint_in(document, &live_reference, live_kiid.as_deref(), &edit)
-                .map(Ok),
+            return Ok(Err(refused));
         }
+        // A missing or shared reference falls through to the edit, which reports it.
+        if edit.locked == Some(false)
+            && let copperpour_ipc::IpcFootprintLookupOutcome::Found(state) =
+                c.footprint_state_in(document.clone(), &live_reference, live_kiid.as_deref())?
+            && let Some(refused) = crate::tools::pcb_item_transform::refuse_unlock_in_locked_group(
+                c,
+                &document,
+                "edit_component",
+                &[state.kiid],
+            )?
+        {
+            return Ok(Err(refused));
+        }
+        c.edit_footprint_in(document, &live_reference, live_kiid.as_deref(), &edit)
+            .map(Ok)
     });
     let outcome = match outcome {
         Ok(outcome) => outcome,

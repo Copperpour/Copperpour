@@ -1130,6 +1130,59 @@ fn members_within(groups: &Groups, id: &str) -> Vec<String> {
     members
 }
 
+/// Refuses to unlock any of `ids` that lies in a locked group, directly or
+/// through a group inside it. KiCad keeps such an item locked whatever its own
+/// flag says (`BOARD_ITEM::IsLocked`), but KiCad 10 forgets the item's group
+/// on an API update and then reports it unlocked (#2182). KiCad reports a group
+/// inside a locked one as locked too, so only the outermost is named.
+pub(super) fn refuse_unlock_in_locked_group(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    operation: &str,
+    ids: &[String],
+) -> anyhow::Result<Option<CallToolResult>> {
+    let groups = decode_groups(
+        client.get_items_of_types_verified_in(document.clone(), &[Kot::KotPcbGroup])?,
+    )?;
+    let holders: Vec<(&Group, String)> = groups
+        .iter()
+        .filter(|(_, group)| group.locked != LockedState::LsUnlocked as i32)
+        .filter_map(|(id, group)| {
+            let members = members_within(&groups, id);
+            let held: Vec<&str> = ids
+                .iter()
+                .filter(|id| members.contains(id))
+                .map(String::as_str)
+                .collect();
+            (!held.is_empty()).then(|| (group, held.join(", ")))
+        })
+        .collect();
+    let outermost = |group: &Group| {
+        let id = group_id(group);
+        !holders
+            .iter()
+            .any(|(outer, _)| outer.items.iter().any(|item| item.value == id))
+    };
+    // Groups that hold each other have no outermost one; name them all.
+    let cyclic = !holders.iter().any(|(group, _)| outermost(group));
+    let reasons: Vec<String> = holders
+        .iter()
+        .filter(|(group, _)| cyclic || outermost(group))
+        .map(|(group, held)| {
+            let label = group_label(group);
+            if group.locked == LockedState::LsLocked as i32 {
+                format!("{label} is locked and holds {held}; unlock the group in KiCad first")
+            } else {
+                format!(
+                    "{label} holds {held}, and this KiCad version does not report \
+                     whether a group is locked; KiCad 10.0.7 or newer does"
+                )
+            }
+        })
+        .collect();
+    Ok((!reasons.is_empty()).then(|| super::pcb_routing_items::blocked(operation, reasons)))
+}
+
 /// The groups `seed` names, and those of which `holds` is true: of every
 /// member (`all`) or of some member, a target or a group found.
 fn groups_where(groups: &Groups, targets: &Items, seed: &[String], all: bool) -> HashSet<String> {
