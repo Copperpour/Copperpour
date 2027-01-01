@@ -29,6 +29,7 @@
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::tools::pcb_components::FootprintLocks;
 use anyhow::Context;
 use copperpour_ipc::builders::{any_is, is_copper_layer, mm_to_nm, nm_to_mm, vec2};
 use copperpour_ipc::client::KiCadIpcClient;
@@ -69,9 +70,10 @@ pub(crate) const ALLOW_COPPER_CONFLICTS_DESCRIPTION: &str = "Apply even when a m
 const NO_LIVE_BOARD_DETAIL: &str = "No live KiCad holds this board. The copper check needs KiCad's own pad shapes over IPC, so \
      it did not run on the saved file: a pad may land on another net's via or track unreported.";
 
-/// The two options the check adds to each placement tool.
+/// Options for preflight and apply.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CheckOptions {
+    pub(crate) locks: FootprintLocks,
     pub(crate) dry_run: bool,
     pub(crate) allow_copper_conflicts: bool,
 }
@@ -81,6 +83,7 @@ impl CheckOptions {
     /// non-boolean is refused naming the field, never read as false.
     pub(crate) fn from_args(args: &Value) -> Result<Self, CallToolResult> {
         Ok(Self {
+            locks: FootprintLocks::Include,
             dry_run: optional_bool(args, "dry_run")?,
             allow_copper_conflicts: optional_bool(args, "allow_copper_conflicts")?,
         })
@@ -481,7 +484,7 @@ pub(crate) fn check_then_apply_ignoring<T>(
     )? {
         return Ok(Checked::Refused(refused));
     }
-    let check = check_live(client, document, requests, ignored)?;
+    let check = check_live(client, document, requests, ignored, options.locks)?;
     apply_unless_blocked(client, check, options, apply)
 }
 
@@ -511,8 +514,9 @@ pub(crate) fn check_live(
     document: DocumentSpecifier,
     requests: &[PoseRequest],
     ignored: &HashSet<String>,
+    locks: FootprintLocks,
 ) -> anyhow::Result<PlacementCheck> {
-    check_live_with_copper(client, document, requests, ignored, None)
+    check_live_with_options(client, document, requests, ignored, None, locks)
 }
 
 /// As [`check_live`], with `moved` the vias, tracks and arcs that move with
@@ -526,6 +530,24 @@ pub(crate) fn check_live_with_copper(
     requests: &[PoseRequest],
     ignored: &HashSet<String>,
     moved: Option<&MovedCopper>,
+) -> anyhow::Result<PlacementCheck> {
+    check_live_with_options(
+        client,
+        document,
+        requests,
+        ignored,
+        moved,
+        FootprintLocks::Include,
+    )
+}
+
+fn check_live_with_options(
+    client: &KiCadIpcClient,
+    document: DocumentSpecifier,
+    requests: &[PoseRequest],
+    ignored: &HashSet<String>,
+    moved: Option<&MovedCopper>,
+    locks: FootprintLocks,
 ) -> anyhow::Result<PlacementCheck> {
     let incomplete = |error: anyhow::Error| {
         // Copperpour's refusal, over the failure it rests on (#240).
@@ -550,7 +572,7 @@ pub(crate) fn check_live_with_copper(
             incomplete(error)
         }
     })?;
-    let poses = plan_poses(&footprints, requests)?;
+    let poses = plan_poses(&footprints, requests, locks)?;
     test_copper(client, document, poses, &footprints, ignored, moved).map_err(incomplete)
 }
 
@@ -1327,8 +1349,9 @@ fn test_planned(
 fn plan_poses(
     footprints: &[kiapi::board::types::FootprintInstance],
     requests: &[PoseRequest],
+    locks: FootprintLocks,
 ) -> anyhow::Result<Vec<PlannedPose>> {
-    let mut poses = Vec::with_capacity(requests.len());
+    let mut resolved = Vec::with_capacity(requests.len());
     let mut missing = Vec::new();
     for request in requests {
         let reference = request.reference();
@@ -1349,6 +1372,40 @@ fn plan_poses(
             )
             .into());
         }
+        resolved.push((request, footprint));
+    }
+    if !missing.is_empty() {
+        let reason = match missing.as_slice() {
+            [one] => format!("footprint {one} not found on board"),
+            many => format!("footprints {} not found on board", many.join(", ")),
+        };
+        return Err(PreflightRefusal::new(
+            PreflightCause::MissingReferences {
+                references: missing
+                    .iter()
+                    .map(|reference| reference.to_string())
+                    .collect(),
+            },
+            reason,
+        )
+        .into());
+    }
+    locks.check(resolved.iter().map(|&(request, footprint)| {
+        let label = match request {
+            PoseRequest::Flip {
+                kiid, reference, ..
+            } if reference.is_empty() => kiid.as_str(),
+            _ => request.reference(),
+        };
+        (
+            label,
+            copperpour_ipc::builders::footprint_is_locked(footprint),
+        )
+    }))?;
+
+    let mut poses = Vec::with_capacity(resolved.len());
+    for (request, footprint) in resolved {
+        let reference = request.reference();
         let current = Pose::held_by(footprint);
         let target = match request {
             PoseRequest::Move { x_mm, y_mm, .. } => Pose {
@@ -1390,21 +1447,7 @@ fn plan_poses(
             pads: pads_of(footprint, reference)?,
         });
     }
-    let reason = match missing.as_slice() {
-        [] => return Ok(poses),
-        [one] => format!("footprint {one} not found on board"),
-        many => format!("footprints {} not found on board", many.join(", ")),
-    };
-    Err(PreflightRefusal::new(
-        PreflightCause::MissingReferences {
-            references: missing
-                .iter()
-                .map(|reference| reference.to_string())
-                .collect(),
-        },
-        reason,
-    )
-    .into())
+    Ok(poses)
 }
 
 /// A flip of `footprint` to `layer`: KiCad's `FlipItems` (`BFD_TOP_BOTTOM`)
@@ -2575,9 +2618,13 @@ mod transform_evidence_tests {
             kiid: kiid(&held.id),
             layer: BoardLayer::BlBCu,
         };
-        let pose = plan_poses(std::slice::from_ref(&held), &[request])
-            .unwrap()
-            .remove(0);
+        let pose = plan_poses(
+            std::slice::from_ref(&held),
+            &[request],
+            FootprintLocks::Include,
+        )
+        .unwrap()
+        .remove(0);
         assert_eq!(
             pose.target,
             Pose {
@@ -2700,7 +2747,12 @@ mod transform_evidence_tests {
     /// 90°, is planned at 90° at its new position, not at 0°.
     #[test]
     fn a_move_keeps_the_rotation_kicad_holds() {
-        let poses = plan_poses(&layers_footprints(), &[move_to("R3", 175.0, 90.0)]).unwrap();
+        let poses = plan_poses(
+            &layers_footprints(),
+            &[move_to("R3", 175.0, 90.0)],
+            FootprintLocks::Include,
+        )
+        .unwrap();
         assert_eq!(
             poses[0].current,
             Pose {
@@ -2785,7 +2837,12 @@ mod transform_evidence_tests {
         ];
         for (spot, reference, x, capture) in spots {
             let kicad = PadShapeAsPolygonResponse::decode(capture).unwrap();
-            let poses = plan_poses(&footprints, &[move_to(reference, x, 90.0)]).unwrap();
+            let poses = plan_poses(
+                &footprints,
+                &[move_to(reference, x, 90.0)],
+                FootprintLocks::Include,
+            )
+            .unwrap();
             assert_eq!(poses[0].pads.len(), 2, "spot {spot}");
             for pad in &poses[0].pads {
                 let mut moved = outline(&before, &pad.kiid);
@@ -3408,7 +3465,14 @@ mod served_tests {
                         rotation: 0.0,
                     });
                 let client = copperpour_ipc::client::KiCadIpcClient::new(address);
-                super::check_live(&client, document, &[request], &ignored).unwrap()
+                super::check_live(
+                    &client,
+                    document,
+                    &[request],
+                    &ignored,
+                    super::FootprintLocks::Include,
+                )
+                .unwrap()
             })
         };
         let all = check(&[]).await.unwrap();

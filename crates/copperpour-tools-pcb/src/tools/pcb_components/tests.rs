@@ -3,6 +3,7 @@ mod component_list;
 mod fallback;
 mod flip;
 mod library_ipc;
+mod locked_footprints;
 mod pads;
 mod placement_outcome;
 mod zone_frame;

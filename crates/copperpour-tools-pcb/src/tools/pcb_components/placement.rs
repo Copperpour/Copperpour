@@ -1,10 +1,11 @@
 //! Live IPC and closed-board fallback handlers for placing, moving, rotating,
 //! flipping, deleting, arraying, aligning, and duplicating PCB footprints.
 
+use super::FootprintLocks;
 use super::closed_board::{
     ClosedBoardError, FootprintPlacementUpdate, board_contains_reference, closed_board_dry_run,
     closed_board_flip_dry_run, read_closed_board, set_closed_board_footprint_side,
-    update_closed_board_footprint, update_closed_board_footprints,
+    update_closed_board_footprint, update_closed_board_footprints_with_options,
 };
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use super::footprint_data::{
@@ -12,8 +13,8 @@ use super::footprint_data::{
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::{
-    BoardWrite, NoLiveBoard, attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming,
-    refused_commit_result, refused_update_result,
+    BoardWrite, NoLiveBoard, attempt_ipc_write, attempt_ipc_write_naming, refused_commit_result,
+    refused_update_result,
 };
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
@@ -416,6 +417,16 @@ pub(super) async fn handle_place_component(
     }
 }
 
+fn placement_options(
+    args: &serde_json::Value,
+    tool: &'static str,
+) -> Result<CheckOptions, CallToolResult> {
+    Ok(CheckOptions {
+        locks: FootprintLocks::from_args(args, tool)?,
+        ..CheckOptions::from_args(args)?
+    })
+}
+
 /// The `reference` of the footprint a write names. An empty one names none,
 /// though a board can hold footprints without a reference (#1926).
 fn require_reference(args: &serde_json::Value) -> Result<String, CallToolResult> {
@@ -443,7 +454,7 @@ pub(super) async fn handle_move_component(
         Err(e) => return Ok(e),
     };
 
-    let options = match CheckOptions::from_args(args) {
+    let options = match placement_options(args, "move_component") {
         Ok(options) => options,
         Err(e) => return Ok(e),
     };
@@ -486,6 +497,7 @@ pub(super) async fn handle_move_component(
         BoardWrite::File(reason) if options.dry_run => closed_board_dry_run(
             &board,
             &[(reference, FootprintPlacementUpdate::Move { x, y })],
+            options.locks,
             &reason,
         ),
         BoardWrite::File(reason) => {
@@ -493,6 +505,7 @@ pub(super) async fn handle_move_component(
                 &board,
                 &reference,
                 FootprintPlacementUpdate::Move { x, y },
+                options.locks,
             ) {
                 Ok(()) => Ok(closed_board_result(
                     json!({
@@ -657,7 +670,7 @@ pub(super) async fn handle_rotate_component(
         Err(e) => return Ok(e),
     };
 
-    let options = match CheckOptions::from_args(args) {
+    let options = match placement_options(args, "rotate_component") {
         Ok(options) => options,
         Err(e) => return Ok(e),
     };
@@ -701,6 +714,7 @@ pub(super) async fn handle_rotate_component(
         BoardWrite::File(reason) if options.dry_run => closed_board_dry_run(
             &board,
             &[(reference, FootprintPlacementUpdate::Rotate { rotation })],
+            options.locks,
             &reason,
         ),
         BoardWrite::File(reason) => {
@@ -708,6 +722,7 @@ pub(super) async fn handle_rotate_component(
                 &board,
                 &reference,
                 FootprintPlacementUpdate::Rotate { rotation },
+                options.locks,
             ) {
                 Ok(()) => Ok(closed_board_result(
                     json!({
@@ -803,7 +818,7 @@ pub(super) async fn handle_set_component_placements(
         Err(error) => return Ok(error),
     };
 
-    let options = match CheckOptions::from_args(args) {
+    let options = match placement_options(args, "set_component_placements") {
         Ok(options) => options,
         Err(error) => return Ok(error),
     };
@@ -856,19 +871,21 @@ pub(super) async fn handle_set_component_placements(
                     )
                 })
                 .collect();
-            closed_board_dry_run(&board, &updates, &reason)
+            closed_board_dry_run(&board, &updates, options.locks, &reason)
         }
-        BoardWrite::File(reason) => match update_closed_board_footprints(&board, &placements) {
-            Ok(applied) => Ok(closed_board_result(
-                json!({
-                    "count": applied.len(),
-                    "placements": applied,
-                    "copper_check": pcb_copper_check::not_run_on_closed_board()
-                }),
-                &reason,
-            )),
-            Err(error) => error.into_result(&board),
-        },
+        BoardWrite::File(reason) => {
+            match update_closed_board_footprints_with_options(&board, &placements, options.locks) {
+                Ok(applied) => Ok(closed_board_result(
+                    json!({
+                        "count": applied.len(),
+                        "placements": applied,
+                        "copper_check": pcb_copper_check::not_run_on_closed_board()
+                    }),
+                    &reason,
+                )),
+                Err(error) => error.into_result(&board),
+            }
+        }
     }
 }
 
@@ -910,7 +927,7 @@ pub(super) async fn handle_flip_component(
     {
         return Ok(error);
     }
-    let options = match CheckOptions::from_args(args) {
+    let options = match placement_options(args, "flip_component") {
         Ok(options) => options,
         Err(error) => return Ok(error),
     };
@@ -927,37 +944,57 @@ pub(super) async fn handle_flip_component(
     let reference_ipc = reference.clone();
     let kiid_ipc = kiid.clone();
     let layer_ipc = layer.clone();
-    match attempt_ipc_write_in(ctx, &board, "footprint flip", move |c, document| {
-        use copperpour_ipc::{IpcFlipOutcome, IpcFootprintLookupOutcome};
-        let found =
-            match c.find_footprint_in(document.clone(), &reference_ipc, kiid_ipc.as_deref())? {
-                IpcFootprintLookupOutcome::Found(found) => found,
-                IpcFootprintLookupOutcome::StaleTarget { target, reason } => {
-                    return Ok(Err(IpcFlipOutcome::StaleTarget { target, reason }));
-                }
-                IpcFootprintLookupOutcome::AmbiguousTarget {
-                    target,
-                    candidates,
-                    reason,
-                } => {
-                    return Ok(Err(IpcFlipOutcome::AmbiguousTarget {
+    match attempt_ipc_write_naming(
+        ctx,
+        &board,
+        "footprint flip",
+        |refusal| {
+            let operation = match refusal.cause {
+                copperpour_ipc::PreflightCause::LockedFootprints { .. } => "flip_component",
+                _ => "footprint flip",
+            };
+            crate::tools::pcb_board::preflight_refusal_kind(operation, refusal, |_, field| {
+                field.to_string()
+            })
+        },
+        move |c, document| {
+            use copperpour_ipc::{IpcFlipOutcome, IpcFootprintLookupOutcome};
+            let found =
+                match c.find_footprint_in(document.clone(), &reference_ipc, kiid_ipc.as_deref())? {
+                    IpcFootprintLookupOutcome::Found(found) => found,
+                    IpcFootprintLookupOutcome::StaleTarget { target, reason } => {
+                        return Ok(Err(IpcFlipOutcome::StaleTarget { target, reason }));
+                    }
+                    IpcFootprintLookupOutcome::AmbiguousTarget {
                         target,
                         candidates,
                         reason,
-                    }));
-                }
-            };
-        let requests = [PoseRequest::Flip {
-            reference: reference_ipc.clone(),
-            kiid: found.kiid.clone(),
-            layer: copperpour_ipc::builders::layer_from_name(&layer_ipc),
-        }];
-        let check = pcb_copper_check::check_live(c, document, &requests, &HashSet::new())?;
-        pcb_copper_check::apply_unless_blocked(c, check, options, |c| {
-            c.flip_footprint(&reference_ipc, Some(&found.kiid), &layer_ipc)
-        })
-        .map(Ok)
-    })
+                    } => {
+                        return Ok(Err(IpcFlipOutcome::AmbiguousTarget {
+                            target,
+                            candidates,
+                            reason,
+                        }));
+                    }
+                };
+            let requests = [PoseRequest::Flip {
+                reference: reference_ipc.clone(),
+                kiid: found.kiid.clone(),
+                layer: copperpour_ipc::builders::layer_from_name(&layer_ipc),
+            }];
+            let check = pcb_copper_check::check_live(
+                c,
+                document,
+                &requests,
+                &HashSet::new(),
+                options.locks,
+            )?;
+            pcb_copper_check::apply_unless_blocked(c, check, options, |c| {
+                c.flip_footprint(&reference_ipc, Some(&found.kiid), &layer_ipc)
+            })
+            .map(Ok)
+        },
+    )
     .await?
     {
         BoardWrite::Ipc(Ok(Checked::Applied {
@@ -985,11 +1022,22 @@ pub(super) async fn handle_flip_component(
         BoardWrite::Ipc(Ok(Checked::Refused(refused))) => Ok(refused),
         BoardWrite::Ipc(Err(outcome)) => Ok(flip_outcome_result(outcome)),
         BoardWrite::Refused(result) => Ok(result),
-        BoardWrite::File(reason) if options.dry_run => {
-            closed_board_flip_dry_run(&board, &reference, kiid.as_deref(), &layer, &reason)
-        }
+        BoardWrite::File(reason) if options.dry_run => closed_board_flip_dry_run(
+            &board,
+            &reference,
+            kiid.as_deref(),
+            &layer,
+            options.locks,
+            &reason,
+        ),
         BoardWrite::File(reason) => {
-            match set_closed_board_footprint_side(&board, &reference, kiid.as_deref(), &layer) {
+            match set_closed_board_footprint_side(
+                &board,
+                &reference,
+                kiid.as_deref(),
+                &layer,
+                options.locks,
+            ) {
                 Ok(changed) => Ok(closed_board_result(
                     json!({
                         "flipped": reference,
@@ -1105,11 +1153,21 @@ pub(super) async fn handle_delete_component(
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
+    let locks = match FootprintLocks::from_args(args, "delete_component") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
     let board = get_path(args, "board")?;
     let ref_ipc = reference.clone();
     Ok(
         match with_bound_board_ipc_classified(ctx, &board, move |c, document| {
-            c.delete_footprint_in(document, &ref_ipc)
+            c.delete_footprint_in_checked(document, &ref_ipc, |footprint| {
+                locks.check([(
+                    ref_ipc.as_str(),
+                    copperpour_ipc::builders::footprint_is_locked(footprint),
+                )])?;
+                Ok(())
+            })
         })
         .await?
         {
@@ -1432,7 +1490,7 @@ pub(super) async fn handle_align_components(
         Err(e) => return Ok(e),
     };
 
-    let options = match CheckOptions::from_args(args) {
+    let options = match placement_options(args, "align_components") {
         Ok(options) => options,
         Err(e) => return Ok(e),
     };

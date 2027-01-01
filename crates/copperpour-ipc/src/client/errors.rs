@@ -778,6 +778,8 @@ pub enum PreflightCause {
         reference: String,
         item_type: String,
     },
+    /// One or more targeted footprints are locked on the board.
+    LockedFootprints { references: Vec<String> },
     /// A prerequisite could not be established. This may include a lookup
     /// that failed without a more specific cause naming the argument.
     CheckIncomplete,

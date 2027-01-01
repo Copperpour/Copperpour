@@ -558,6 +558,18 @@ impl KiCadIpcClient {
         document: kiapi::common::types::DocumentSpecifier,
         reference: &str,
     ) -> Result<()> {
+        self.delete_footprint_in_checked(document, reference, |_| Ok(()))
+    }
+
+    /// Check the unique footprint selected for deletion before sending its KIID.
+    /// The check and the delete use the same inventory, even if a reference is
+    /// reassigned between IPC calls.
+    pub fn delete_footprint_in_checked(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        reference: &str,
+        check: impl FnOnce(&kiapi::board::types::FootprintInstance) -> Result<()>,
+    ) -> Result<()> {
         if reference.is_empty() {
             return Err(PreflightRefusal::missing_footprint(reference).into());
         }
@@ -567,7 +579,7 @@ impl KiCadIpcClient {
         let mut matches = before
             .iter()
             .filter(|(_, fp)| crate::builders::footprint_reference(fp) == reference);
-        let (id, _) = matches
+        let (id, footprint) = matches
             .next()
             .ok_or_else(|| PreflightRefusal::missing_footprint(reference))?;
         if matches.next().is_some() {
@@ -579,6 +591,7 @@ impl KiCadIpcClient {
             )
             .into());
         }
+        check(footprint)?;
         self.delete_listed_footprint(&document, reference, id)
     }
 
