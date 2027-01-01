@@ -2219,7 +2219,7 @@ Read-only; permitted through `call_tool`.
 
 #### `download_jlcpcb_database`
 Download or update the local JLCPCB parts database cache (SQLite).
-Returns `plan_blocked` if no path is specified or configured and the default per-user path cannot be resolved.
+Returns `invalid_argument` on `output_path` for invalid, non-file, or unwritable explicit destinations; `plan_blocked` for unresolvable or unusable configured/default paths, feed HTTP/network/data errors, or disk-full failures; `conflict` when an existing catalog cannot be replaced because it is in use or access is denied, or when, without `force`, a file appears at the destination during the download or the destination is a broken link; and `mutation_outcome_uncertain` if replacement rollback, backup cleanup, or post-install verification fails.
 
 #### `search_jlcpcb_parts`
 Search the local JLCPCB database by keyword, value, or category.

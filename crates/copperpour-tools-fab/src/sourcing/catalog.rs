@@ -157,8 +157,10 @@ pub struct CatalogInstall {
 }
 
 impl CatalogInstall {
-    fn check(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.canceled.load(Ordering::Relaxed), "Canceled.");
+    fn check(&self) -> Result<(), CatalogInstallError> {
+        if self.canceled.load(Ordering::Relaxed) {
+            return Err(CatalogInstallError::Canceled);
+        }
         Ok(())
     }
 
@@ -179,6 +181,85 @@ impl<R: io::Read> io::Read for WhileInstalling<'_, R> {
     }
 }
 
+/// An error with the causes its own message leaves out: reqwest names only the
+/// URL, and keeps "connection refused" or a DNS failure in `source()`.
+pub fn error_with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        cause = error.source();
+    }
+    text
+}
+
+/// Typed failure from downloading, building, verifying, or installing the
+/// local JLCPCB parts catalog.
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogInstallError {
+    #[error("Failed to prepare catalog directory '{}': {source}", path.display())]
+    PrepareDirectory {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Canceled.")]
+    Canceled,
+    #[error("Failed to initialize HTTP client for JLCPCB feed: {source}")]
+    HttpClient {
+        #[source]
+        source: reqwest::Error,
+    },
+    #[error("Failed to fetch JLCPCB feed '{url}': {}", error_with_causes(source))]
+    FeedRequest {
+        url: String,
+        #[source]
+        source: reqwest::Error,
+    },
+    #[error("JLCPCB feed '{url}' returned HTTP {status}")]
+    FeedHttpStatus {
+        url: String,
+        status: reqwest::StatusCode,
+    },
+    #[error("{reason}")]
+    InvalidFeedData { reason: String },
+    #[error("Failed to {stage}: {source}")]
+    StagingIo {
+        stage: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Failed during SQLite {stage}: {source}")]
+    SqliteBuild {
+        stage: &'static str,
+        #[source]
+        source: rusqlite::Error,
+    },
+    /// The catalog built here is damaged, which the feed is not to blame for.
+    #[error("The generated JLCPCB database failed validation: {reason}")]
+    InvalidBuild { reason: String },
+    #[error("Another file was put at this location meanwhile.")]
+    TargetAlreadyExists { destination: PathBuf },
+    #[error("Failed to install JLCPCB database at '{}': {source}", destination.display())]
+    ReplaceFailed {
+        destination: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Uncertain JLCPCB database installation at '{}': {reason}", destination.display())]
+    ReplaceUncertain {
+        destination: PathBuf,
+        reason: String,
+    },
+    #[error("JLCPCB catalog build task failed: {source}")]
+    BuildTask {
+        #[source]
+        source: tokio::task::JoinError,
+    },
+}
+
+#[derive(Debug)]
 pub struct InstalledCatalog {
     pub chunk_count: usize,
     pub downloaded_bytes: u64,
@@ -192,31 +273,41 @@ pub struct InstalledCatalog {
 pub async fn install_jlcpcb_catalog(
     db_path: &Path,
     install: std::sync::Arc<CatalogInstall>,
-) -> anyhow::Result<InstalledCatalog> {
-    install_from_feed(JLCPCB_FEED_BASE_URL, db_path, install).await
+) -> Result<InstalledCatalog, CatalogInstallError> {
+    install_jlcpcb_catalog_from_feed(JLCPCB_FEED_BASE_URL, db_path, install).await
 }
 
-async fn install_from_feed(
+/// Download from `feed` and put the catalog at `db_path`, verifying the
+/// installed file before returning.
+pub async fn install_jlcpcb_catalog_from_feed(
     feed: &str,
     db_path: &Path,
     install: std::sync::Arc<CatalogInstall>,
-) -> anyhow::Result<InstalledCatalog> {
-    if let Some(parent) = db_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()?;
+) -> Result<InstalledCatalog, CatalogInstallError> {
     let db_parent = copperpour_sexp::writer::parent_directory(db_path);
+    tokio::fs::create_dir_all(db_parent)
+        .await
+        .map_err(|source| CatalogInstallError::PrepareDirectory {
+            path: db_parent.to_path_buf(),
+            source,
+        })?;
     let work_dir = tempfile::Builder::new()
         .prefix("copperpour-jlcpcb-")
-        .tempdir_in(db_parent)?;
+        .tempdir_in(db_parent)
+        .map_err(|source| CatalogInstallError::PrepareDirectory {
+            path: db_parent.to_path_buf(),
+            source,
+        })?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|source| CatalogInstallError::HttpClient { source })?;
     let archive_path = work_dir.path().join(JLCPCB_FEED_ARCHIVE);
 
     // A server that does not answer must not hold up a cancel.
     let (chunk_count, downloaded_bytes) = tokio::select! {
         result = download_jlcpcb_archive(&client, feed, &archive_path, &install) => result?,
-        () = install.until_canceled() => anyhow::bail!("Canceled."),
+        () = install.until_canceled() => return Err(CatalogInstallError::Canceled),
     };
     install.preparing.store(true, Ordering::Relaxed);
     let db_path = db_path.to_path_buf();
@@ -224,30 +315,111 @@ async fn install_from_feed(
     tokio::task::spawn_blocking(move || {
         let upstream_path = work_dir.path().join("upstream.db");
         let staged_path = work_dir.path().join("copperpour.db");
-        extract_jlcpcb_database(&archive_path, &upstream_path, &install)?;
-        let part_count = build_copperpour_jlcpcb_database(&upstream_path, &staged_path, &install)?;
-        install.check()?;
-        let size_bytes = std::fs::metadata(&staged_path)?.len();
-        if install.keep_existing {
-            tempfile::TempPath::try_from_path(staged_path)?
-                .persist_noclobber(&db_path)
-                .map_err(|error| match error.error.kind() {
-                    io::ErrorKind::AlreadyExists => {
-                        anyhow::anyhow!("Another file was put at this location meanwhile.")
-                    }
-                    _ => error.error.into(),
-                })?;
-        } else {
-            replace_jlcpcb_database(&staged_path, &db_path, &work_dir.path().join("previous.db"))?;
-        }
-        Ok(InstalledCatalog {
-            chunk_count,
-            downloaded_bytes,
-            part_count,
-            size_bytes,
-        })
+        let backup_path = work_dir.path().join("previous.db");
+        let result: Result<InstalledCatalog, CatalogInstallError> = (|| {
+            extract_jlcpcb_database(&archive_path, &upstream_path, &install)?;
+            let part_count =
+                build_copperpour_jlcpcb_database(&upstream_path, &staged_path, &install)?;
+            install.check()?;
+            let size_bytes = std::fs::metadata(&staged_path)
+                .map_err(|source| CatalogInstallError::StagingIo {
+                    stage: "read staged catalog metadata",
+                    source,
+                })?
+                .len();
+            if install.keep_existing {
+                tempfile::TempPath::try_from_path(staged_path)
+                    .map_err(|source| CatalogInstallError::StagingIo {
+                        stage: "prepare staged catalog for no-clobber install",
+                        source,
+                    })?
+                    .persist_noclobber(&db_path)
+                    .map_err(|error| match error.error.kind() {
+                        io::ErrorKind::AlreadyExists => CatalogInstallError::TargetAlreadyExists {
+                            destination: db_path.clone(),
+                        },
+                        _ => CatalogInstallError::ReplaceFailed {
+                            destination: db_path.clone(),
+                            source: error.error,
+                        },
+                    })?;
+            } else {
+                replace_jlcpcb_database(&staged_path, &db_path, &backup_path)?;
+            }
+            verify_installed_catalog(&db_path, size_bytes)?;
+            Ok(InstalledCatalog {
+                chunk_count,
+                downloaded_bytes,
+                part_count,
+                size_bytes,
+            })
+        })();
+        keep_backup_if_uncertain(result, work_dir, &backup_path)
     })
-    .await?
+    .await
+    .map_err(|source| CatalogInstallError::BuildTask { source })?
+}
+
+/// Deletes the staging folder, except after an uncertain replacement that left
+/// the previous catalog in it. Then only that file stays, and the error names it.
+fn keep_backup_if_uncertain(
+    result: Result<InstalledCatalog, CatalogInstallError>,
+    work_dir: tempfile::TempDir,
+    backup_path: &Path,
+) -> Result<InstalledCatalog, CatalogInstallError> {
+    match result {
+        Err(CatalogInstallError::ReplaceUncertain {
+            destination,
+            reason,
+        }) if backup_path.exists() => {
+            let folder = work_dir.keep();
+            // The archive and the databases beside the backup take over 1 GB.
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                if entry.path() != backup_path {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            Err(CatalogInstallError::ReplaceUncertain {
+                destination,
+                reason: format!(
+                    "{reason}. The previous catalog was preserved at '{}'; delete the folder '{}' when it is no longer needed",
+                    backup_path.display(),
+                    folder.display()
+                ),
+            })
+        }
+        result => result,
+    }
+}
+
+/// Confirm the installed catalog file exists as a regular file with the
+/// expected byte length after replacement.
+pub fn verify_installed_catalog(
+    destination: &Path,
+    expected_size_bytes: u64,
+) -> Result<(), CatalogInstallError> {
+    let meta =
+        std::fs::metadata(destination).map_err(|source| CatalogInstallError::ReplaceUncertain {
+            destination: destination.to_path_buf(),
+            reason: format!("the catalog was written, but readback metadata failed: {source}"),
+        })?;
+    if !meta.is_file() {
+        return Err(CatalogInstallError::ReplaceUncertain {
+            destination: destination.to_path_buf(),
+            reason: "the catalog was written, but the destination is not a regular file".to_owned(),
+        });
+    }
+    if meta.len() != expected_size_bytes {
+        return Err(CatalogInstallError::ReplaceUncertain {
+            destination: destination.to_path_buf(),
+            reason: format!(
+                "the catalog was written, but its size is {} bytes instead of the expected {} bytes",
+                meta.len(),
+                expected_size_bytes
+            ),
+        });
+    }
+    Ok(())
 }
 
 async fn download_jlcpcb_archive(
@@ -255,86 +427,267 @@ async fn download_jlcpcb_archive(
     feed: &str,
     archive_path: &Path,
     install: &CatalogInstall,
-) -> anyhow::Result<(usize, u64)> {
+) -> Result<(usize, u64), CatalogInstallError> {
     let sentinel_url = format!("{feed}/{JLCPCB_FEED_SENTINEL}");
-    let sentinel_response = get_with_backoff(client, &sentinel_url).await?;
+    let sentinel_response = get_with_backoff(client, &sentinel_url)
+        .await
+        .map_err(|source| CatalogInstallError::FeedRequest {
+            url: sentinel_url.clone(),
+            source,
+        })?;
     if !sentinel_response.status().is_success() {
-        anyhow::bail!(
-            "Failed to read JLCPCB feed manifest: HTTP {}",
-            sentinel_response.status()
-        );
+        return Err(CatalogInstallError::FeedHttpStatus {
+            url: sentinel_url,
+            status: sentinel_response.status(),
+        });
     }
-    let chunk_count = parse_jlcpcb_chunk_count(&sentinel_response.text().await?)?;
+    let sentinel_text =
+        sentinel_response
+            .text()
+            .await
+            .map_err(|source| CatalogInstallError::FeedRequest {
+                url: sentinel_url,
+                source,
+            })?;
+    let chunk_count = parse_jlcpcb_chunk_count(&sentinel_text).map_err(|error| {
+        CatalogInstallError::InvalidFeedData {
+            reason: error.to_string(),
+        }
+    })?;
 
-    let mut archive = tokio::fs::File::create(archive_path).await?;
+    let mut archive = tokio::fs::File::create(archive_path)
+        .await
+        .map_err(|source| CatalogInstallError::StagingIo {
+            stage: "create staged archive file",
+            source,
+        })?;
     let mut downloaded_bytes = 0u64;
     for chunk_number in 1..=chunk_count {
         let chunk_url = format!("{feed}/{JLCPCB_FEED_ARCHIVE}.{chunk_number:03}");
-        let mut response = get_with_backoff(client, &chunk_url).await?;
+        let mut response = get_with_backoff(client, &chunk_url)
+            .await
+            .map_err(|source| CatalogInstallError::FeedRequest {
+                url: chunk_url.clone(),
+                source,
+            })?;
         if !response.status().is_success() {
-            anyhow::bail!(
-                "Failed to download JLCPCB database chunk {chunk_number}/{chunk_count}: HTTP {}",
-                response.status()
-            );
+            return Err(CatalogInstallError::FeedHttpStatus {
+                url: chunk_url,
+                status: response.status(),
+            });
         }
 
-        while let Some(bytes) = response.chunk().await? {
+        while let Some(bytes) =
+            response
+                .chunk()
+                .await
+                .map_err(|source| CatalogInstallError::FeedRequest {
+                    url: chunk_url.clone(),
+                    source,
+                })?
+        {
             downloaded_bytes = downloaded_bytes
                 .checked_add(bytes.len() as u64)
-                .ok_or_else(|| anyhow::anyhow!("JLCPCB archive size overflow"))?;
+                .ok_or_else(|| CatalogInstallError::InvalidFeedData {
+                    reason: "JLCPCB archive size overflow".to_owned(),
+                })?;
             if downloaded_bytes > JLCPCB_MAX_ARCHIVE_BYTES {
-                anyhow::bail!(
-                    "JLCPCB archive exceeds the {} byte safety limit",
-                    JLCPCB_MAX_ARCHIVE_BYTES
-                );
+                return Err(CatalogInstallError::InvalidFeedData {
+                    reason: format!(
+                        "JLCPCB archive exceeds the {} byte safety limit",
+                        JLCPCB_MAX_ARCHIVE_BYTES
+                    ),
+                });
             }
-            archive.write_all(&bytes).await?;
+            archive
+                .write_all(&bytes)
+                .await
+                .map_err(|source| CatalogInstallError::StagingIo {
+                    stage: "write staged archive chunk",
+                    source,
+                })?;
             install
                 .downloaded_bytes
                 .store(downloaded_bytes, Ordering::Relaxed);
         }
     }
-    archive.sync_all().await?;
+    finish_staged_archive(archive).await?;
     Ok((chunk_count, downloaded_bytes))
+}
+
+/// `write_all` returns before tokio has written the data, and `sync_all` drops
+/// the error of that last write, so only `flush` reports a disk that is full.
+async fn finish_staged_archive(mut archive: tokio::fs::File) -> Result<(), CatalogInstallError> {
+    archive
+        .flush()
+        .await
+        .map_err(|source| CatalogInstallError::StagingIo {
+            stage: "write staged archive chunk",
+            source,
+        })?;
+    archive
+        .sync_all()
+        .await
+        .map_err(|source| CatalogInstallError::StagingIo {
+            stage: "sync staged archive file",
+            source,
+        })
+}
+
+fn map_zip_error(error: zip::result::ZipError, stage: &'static str) -> CatalogInstallError {
+    match error {
+        zip::result::ZipError::Io(source) if source.kind() == io::ErrorKind::UnexpectedEof => {
+            CatalogInstallError::InvalidFeedData {
+                reason: format!("JLCPCB archive ended unexpectedly: {source}"),
+            }
+        }
+        zip::result::ZipError::Io(source) => CatalogInstallError::StagingIo { stage, source },
+        other => CatalogInstallError::InvalidFeedData {
+            reason: format!("Invalid JLCPCB archive: {other}"),
+        },
+    }
+}
+
+fn classify_extract_read_error(source: io::Error, canceled: bool) -> CatalogInstallError {
+    if canceled {
+        return CatalogInstallError::Canceled;
+    }
+    // flate2 reports a corrupt stream as `InvalidInput`; the system's own error has a code.
+    let corrupt = source.kind() == io::ErrorKind::InvalidInput && source.raw_os_error().is_none();
+    if corrupt
+        || matches!(
+            source.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        )
+    {
+        return CatalogInstallError::InvalidFeedData {
+            reason: format!("Failed to decompress JLCPCB archive: {source}"),
+        };
+    }
+    CatalogInstallError::StagingIo {
+        stage: "read staged archive entry",
+        source,
+    }
 }
 
 fn extract_jlcpcb_database(
     archive_path: &Path,
     output_path: &Path,
     install: &CatalogInstall,
-) -> anyhow::Result<()> {
-    let archive_file = std::fs::File::open(archive_path)?;
-    let mut archive = zip::ZipArchive::new(archive_file)?;
+) -> Result<(), CatalogInstallError> {
+    let archive_file =
+        std::fs::File::open(archive_path).map_err(|source| CatalogInstallError::StagingIo {
+            stage: "open staged archive",
+            source,
+        })?;
+    let mut archive = zip::ZipArchive::new(archive_file)
+        .map_err(|error| map_zip_error(error, "read staged archive"))?;
     if archive.len() != 1 {
-        anyhow::bail!(
-            "JLCPCB archive must contain exactly one database file; found {} entries",
-            archive.len()
-        );
+        return Err(CatalogInstallError::InvalidFeedData {
+            reason: format!(
+                "JLCPCB archive must contain exactly one database file; found {} entries",
+                archive.len()
+            ),
+        });
     }
 
-    let database = archive.by_index(0)?;
+    let database = archive
+        .by_index(0)
+        .map_err(|error| map_zip_error(error, "read staged archive entry"))?;
     if database.is_dir() || database.enclosed_name().is_none() {
-        anyhow::bail!("JLCPCB archive does not contain a safe database file");
+        return Err(CatalogInstallError::InvalidFeedData {
+            reason: "JLCPCB archive does not contain a safe database file".to_owned(),
+        });
     }
     if database.size() > JLCPCB_MAX_DATABASE_BYTES {
-        anyhow::bail!(
-            "JLCPCB database exceeds the {} byte safety limit",
-            JLCPCB_MAX_DATABASE_BYTES
-        );
+        return Err(CatalogInstallError::InvalidFeedData {
+            reason: format!(
+                "JLCPCB database exceeds the {} byte safety limit",
+                JLCPCB_MAX_DATABASE_BYTES
+            ),
+        });
     }
 
-    let output_file = std::fs::File::create(output_path)?;
+    let output_file =
+        std::fs::File::create(output_path).map_err(|source| CatalogInstallError::StagingIo {
+            stage: "create extracted database file",
+            source,
+        })?;
     let mut output = BufWriter::new(output_file);
-    io::copy(&mut WhileInstalling(database, install), &mut output)?;
-    output.into_inner()?.sync_all()?;
+    let mut reader = WhileInstalling(database, install);
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match io::Read::read(&mut reader, &mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(source) if source.kind() == io::ErrorKind::Interrupted => continue,
+            Err(source) => {
+                return Err(classify_extract_read_error(
+                    source,
+                    install.canceled.load(Ordering::Relaxed),
+                ));
+            }
+        };
+        io::Write::write_all(&mut output, &buffer[..read]).map_err(|source| {
+            CatalogInstallError::StagingIo {
+                stage: "write extracted database",
+                source,
+            }
+        })?;
+    }
+    output
+        .into_inner()
+        .map_err(|error| CatalogInstallError::StagingIo {
+            stage: "flush extracted database",
+            source: error.into_error(),
+        })?
+        .sync_all()
+        .map_err(|source| CatalogInstallError::StagingIo {
+            stage: "sync extracted database",
+            source,
+        })?;
     Ok(())
 }
 
-pub fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
-    let mut statement = conn.prepare("PRAGMA table_info(parts)")?;
+fn map_sqlite_error(
+    source: rusqlite::Error,
+    stage: &'static str,
+    install: &CatalogInstall,
+    upstream_data: bool,
+) -> CatalogInstallError {
+    if install.canceled.load(Ordering::Relaxed) {
+        return CatalogInstallError::Canceled;
+    }
+    map_sqlite_data_error(source, stage, upstream_data)
+}
+
+fn map_sqlite_data_error(
+    source: rusqlite::Error,
+    stage: &'static str,
+    upstream_data: bool,
+) -> CatalogInstallError {
+    if upstream_data
+        && matches!(
+            source.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+        )
+    {
+        return CatalogInstallError::InvalidFeedData {
+            reason: format!("JLCPCB feed database is invalid during {stage}: {source}"),
+        };
+    }
+    CatalogInstallError::SqliteBuild { stage, source }
+}
+
+fn validate_upstream_schema_typed(conn: &rusqlite::Connection) -> Result<(), CatalogInstallError> {
+    let mut statement = conn
+        .prepare("PRAGMA table_info(parts)")
+        .map_err(|source| map_sqlite_data_error(source, "prepare upstream schema query", true))?;
     let columns: HashSet<String> = statement
-        .query_map([], |row| row.get(1))?
-        .collect::<rusqlite::Result<_>>()?;
+        .query_map([], |row| row.get(1))
+        .map_err(|source| map_sqlite_data_error(source, "query upstream schema", true))?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|source| map_sqlite_data_error(source, "read upstream schema rows", true))?;
     let required = [
         "LCSC Part",
         "First Category",
@@ -353,12 +706,18 @@ pub fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::Result<(
         .filter(|column| !columns.contains(*column))
         .collect();
     if !missing.is_empty() {
-        anyhow::bail!(
-            "JLCPCB feed schema is missing required columns: {}",
-            missing.join(", ")
-        );
+        return Err(CatalogInstallError::InvalidFeedData {
+            reason: format!(
+                "JLCPCB feed schema is missing required columns: {}",
+                missing.join(", ")
+            ),
+        });
     }
     Ok(())
+}
+
+pub fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+    validate_upstream_schema_typed(conn).map_err(Into::into)
 }
 
 /// The `user_version` of a catalog that keeps unknown prices and stock as
@@ -369,31 +728,42 @@ pub fn build_copperpour_jlcpcb_database(
     upstream_path: &Path,
     output_path: &Path,
     install: &std::sync::Arc<CatalogInstall>,
-) -> anyhow::Result<u64> {
+) -> Result<u64, CatalogInstallError> {
     let upstream = rusqlite::Connection::open_with_flags(
         upstream_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    validate_upstream_schema(&upstream)?;
+    )
+    .map_err(|source| map_sqlite_error(source, "open upstream database", install, true))?;
+    validate_upstream_schema_typed(&upstream)?;
     drop(upstream);
 
-    let mut output = rusqlite::Connection::open(output_path)?;
+    let mut output = rusqlite::Connection::open(output_path)
+        .map_err(|source| map_sqlite_error(source, "open staged database", install, false))?;
     let canceled = install.clone();
-    output.progress_handler(10_000, Some(move || canceled.check().is_err()))?;
-    output.execute_batch(
-        "PRAGMA journal_mode = OFF;
+    output
+        .progress_handler(10_000, Some(move || canceled.check().is_err()))
+        .map_err(|source| map_sqlite_error(source, "configure progress handler", install, false))?;
+    output
+        .execute_batch(
+            "PRAGMA journal_mode = OFF;
          PRAGMA synchronous = OFF;
          PRAGMA temp_store = MEMORY;",
-    )?;
+        )
+        .map_err(|source| map_sqlite_error(source, "configure staged database", install, false))?;
     let upstream_path = upstream_path.to_string_lossy().into_owned();
-    output.execute(
-        "ATTACH DATABASE ?1 AS upstream",
-        rusqlite::params![upstream_path],
-    )?;
+    output
+        .execute(
+            "ATTACH DATABASE ?1 AS upstream",
+            rusqlite::params![upstream_path],
+        )
+        .map_err(|source| map_sqlite_error(source, "attach upstream database", install, true))?;
 
-    let transaction = output.transaction()?;
-    transaction.execute_batch(
-        "CREATE TABLE components (
+    let transaction = output
+        .transaction()
+        .map_err(|source| map_sqlite_error(source, "begin build transaction", install, false))?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE components (
              LCSC TEXT NOT NULL PRIMARY KEY,
              MFR_Part TEXT NOT NULL,
              Package TEXT NOT NULL,
@@ -406,14 +776,18 @@ pub fn build_copperpour_jlcpcb_database(
              Category TEXT NOT NULL,
              Price_Breaks TEXT
          );",
-    )?;
-    transaction.pragma_update(None, "user_version", JLCPCB_CATALOG_SCHEMA_VERSION)?;
+        )
+        .map_err(|source| map_sqlite_error(source, "create components table", install, false))?;
+    transaction
+        .pragma_update(None, "user_version", JLCPCB_CATALOG_SCHEMA_VERSION)
+        .map_err(|source| map_sqlite_error(source, "set catalog schema version", install, false))?;
     // A price or stock cell that is empty or not a number is stored as NULL,
     // not 0, so a reader can tell "unknown" from free or out of stock (#63).
     // The price is the first price break; all of them are kept as given in
     // Price_Breaks, e.g. `1-9:0.012,10-99:0.008`.
-    let imported = transaction.execute(
-        "INSERT INTO components (
+    let imported = transaction
+        .execute(
+            "INSERT INTO components (
              LCSC, MFR_Part, Package, Manufacturer, Library_Type,
              Description, Datasheet, Price, Stock, Category, Price_Breaks
          )
@@ -456,53 +830,114 @@ pub fn build_copperpour_jlcpcb_database(
                  FROM upstream.parts
              )
          )",
-        [],
-    )?;
+            [],
+        )
+        .map_err(|source| map_sqlite_error(source, "import components", install, true))?;
     // components_stock_idx lets the in-stock search count the parts whose
     // stock is unknown (`Stock IS NULL`) without scanning the table.
-    transaction.execute_batch(
-        "CREATE INDEX components_mfr_part_idx ON components(MFR_Part);
+    transaction
+        .execute_batch(
+            "CREATE INDEX components_mfr_part_idx ON components(MFR_Part);
          CREATE INDEX components_package_idx ON components(Package);
          CREATE INDEX components_library_stock_idx ON components(Library_Type, Stock);
          CREATE INDEX components_category_idx ON components(Category);
          CREATE INDEX components_stock_idx ON components(Stock);",
-    )?;
-    transaction.commit()?;
-    output.execute_batch("DETACH DATABASE upstream; PRAGMA synchronous = FULL;")?;
+        )
+        .map_err(|source| map_sqlite_error(source, "create component indexes", install, false))?;
+    transaction
+        .commit()
+        .map_err(|source| map_sqlite_error(source, "commit build transaction", install, false))?;
+    output
+        .execute_batch("DETACH DATABASE upstream; PRAGMA synchronous = FULL;")
+        .map_err(|source| map_sqlite_error(source, "finalize staged database", install, false))?;
 
-    let part_count: i64 =
-        output.query_row("SELECT COUNT(*) FROM components", [], |row| row.get(0))?;
+    let part_count: i64 = output
+        .query_row("SELECT COUNT(*) FROM components", [], |row| row.get(0))
+        .map_err(|source| map_sqlite_error(source, "count imported components", install, false))?;
     if imported == 0 || part_count <= 0 {
-        anyhow::bail!("JLCPCB feed did not contain any components");
+        return Err(CatalogInstallError::InvalidFeedData {
+            reason: "JLCPCB feed did not contain any components".to_owned(),
+        });
     }
-    let quick_check: String = output.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-    if quick_check != "ok" {
-        anyhow::bail!("Generated JLCPCB database failed validation: {quick_check}");
-    }
+    check_built_database(&output, install)?;
     drop(output);
-    Ok(part_count.try_into()?)
+    u64::try_from(part_count).map_err(|_| CatalogInstallError::InvalidBuild {
+        reason: format!("invalid part count {part_count}"),
+    })
+}
+
+fn check_built_database(
+    output: &rusqlite::Connection,
+    install: &CatalogInstall,
+) -> Result<(), CatalogInstallError> {
+    let quick_check: String = output
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|source| map_sqlite_error(source, "validate staged database", install, false))?;
+    if quick_check != "ok" {
+        return Err(CatalogInstallError::InvalidBuild {
+            reason: quick_check,
+        });
+    }
+    Ok(())
 }
 
 pub fn replace_jlcpcb_database(
     staged_path: &Path,
     destination: &Path,
     backup_path: &Path,
-) -> anyhow::Result<()> {
+) -> Result<(), CatalogInstallError> {
+    replace_jlcpcb_database_with(
+        staged_path,
+        destination,
+        backup_path,
+        |from, to| std::fs::rename(from, to),
+        |path| std::fs::remove_file(path),
+    )
+}
+
+fn replace_jlcpcb_database_with<R, D>(
+    staged_path: &Path,
+    destination: &Path,
+    backup_path: &Path,
+    mut rename: R,
+    mut remove_file: D,
+) -> Result<(), CatalogInstallError>
+where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+    D: FnMut(&Path) -> io::Result<()>,
+{
     if !destination.exists() {
-        std::fs::rename(staged_path, destination)?;
+        rename(staged_path, destination).map_err(|source| CatalogInstallError::ReplaceFailed {
+            destination: destination.to_path_buf(),
+            source,
+        })?;
         return Ok(());
     }
 
-    std::fs::rename(destination, backup_path)?;
-    if let Err(install_error) = std::fs::rename(staged_path, destination) {
-        if let Err(restore_error) = std::fs::rename(backup_path, destination) {
-            anyhow::bail!(
-                "Failed to install the new JLCPCB database ({install_error}) and restore the previous database ({restore_error})"
-            );
+    rename(destination, backup_path).map_err(|source| CatalogInstallError::ReplaceFailed {
+        destination: destination.to_path_buf(),
+        source,
+    })?;
+    if let Err(install_error) = rename(staged_path, destination) {
+        if let Err(restore_error) = rename(backup_path, destination) {
+            return Err(CatalogInstallError::ReplaceUncertain {
+                destination: destination.to_path_buf(),
+                reason: format!(
+                    "Failed to install the new JLCPCB database ({install_error}) and restore the previous database ({restore_error})"
+                ),
+            });
         }
-        return Err(install_error.into());
+        return Err(CatalogInstallError::ReplaceFailed {
+            destination: destination.to_path_buf(),
+            source: install_error,
+        });
     }
-    std::fs::remove_file(backup_path)?;
+    remove_file(backup_path).map_err(|error| CatalogInstallError::ReplaceUncertain {
+        destination: destination.to_path_buf(),
+        reason: format!(
+            "Installed the new JLCPCB database, but failed to remove the previous backup file ({error})"
+        ),
+    })?;
     Ok(())
 }
 
@@ -1257,7 +1692,7 @@ mod jlcpcb_database_tests {
         };
         let install = create_only();
         let feed = serve_feed(archive.clone());
-        let installed = install_from_feed(&feed, &target, install.clone())
+        let installed = install_jlcpcb_catalog_from_feed(&feed, &target, install.clone())
             .await
             .unwrap();
         assert_eq!((installed.chunk_count, installed.part_count), (2, 1));
@@ -1272,7 +1707,11 @@ mod jlcpcb_database_tests {
             (feed, install),
             (serve_feed(b"not an archive".to_vec()), Default::default()),
         ] {
-            assert!(install_from_feed(&feed, &target, install).await.is_err());
+            assert!(
+                install_jlcpcb_catalog_from_feed(&feed, &target, install)
+                    .await
+                    .is_err()
+            );
             assert_eq!(std::fs::read(&target).unwrap(), complete);
             only_the_catalog();
         }
@@ -1280,12 +1719,15 @@ mod jlcpcb_database_tests {
         // Another file at the target stays, unless it is to be replaced.
         std::fs::write(&target, "mine").unwrap();
         let feed = serve_feed(archive.clone());
-        let kept = install_from_feed(&feed, &target, create_only()).await;
-        assert!(kept.err().unwrap().to_string().contains("Another file"));
+        let kept = install_jlcpcb_catalog_from_feed(&feed, &target, create_only()).await;
+        assert!(matches!(
+            kept,
+            Err(CatalogInstallError::TargetAlreadyExists { .. })
+        ));
         assert_eq!(std::fs::read(&target).unwrap(), b"mine");
         only_the_catalog();
         let feed = serve_feed(archive);
-        install_from_feed(&feed, &target, Default::default())
+        install_jlcpcb_catalog_from_feed(&feed, &target, Default::default())
             .await
             .unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), complete);
@@ -1301,14 +1743,17 @@ mod jlcpcb_database_tests {
         let install = std::sync::Arc::new(CatalogInstall::default());
         let target = dir.path().join("catalog").join("jlcpcb.db");
         let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            tokio::join!(install_from_feed(&feed, &target, install.clone()), async {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                install.canceled.store(true, Ordering::Relaxed);
-            })
+            tokio::join!(
+                install_jlcpcb_catalog_from_feed(&feed, &target, install.clone()),
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    install.canceled.store(true, Ordering::Relaxed);
+                }
+            )
         })
         .await
         .expect("a cancel does not wait for the feed");
-        assert!(result.is_err());
+        assert!(matches!(result, Err(CatalogInstallError::Canceled)));
         let left = std::fs::read_dir(target.parent().unwrap()).unwrap().count();
         assert_eq!(left, 0);
 
@@ -1323,7 +1768,10 @@ mod jlcpcb_database_tests {
             .unwrap();
         let output = dir.path().join("output.db");
         let error = build_copperpour_jlcpcb_database(&upstream, &output, &install).unwrap_err();
-        assert!(error.to_string().contains("interrupted"), "{error}");
+        assert!(
+            matches!(error, CatalogInstallError::Canceled),
+            "expected Canceled, got: {error:?}"
+        );
         let mut read = Vec::new();
         let error = io::Read::read_to_end(&mut WhileInstalling(&b"x"[..], &install), &mut read);
         assert!(error.is_err() && read.is_empty());
@@ -1400,9 +1848,12 @@ mod jlcpcb_database_tests {
 
         let error =
             build_copperpour_jlcpcb_database(&upstream_path, &output_path, &Default::default())
-                .unwrap_err()
-                .to_string();
-        assert!(error.contains("missing required columns"));
+                .unwrap_err();
+        assert!(
+            matches!(error, CatalogInstallError::InvalidFeedData { .. }),
+            "expected InvalidFeedData, got: {error:?}"
+        );
+        assert!(error.to_string().contains("missing required columns"));
     }
 
     #[test]
@@ -1418,5 +1869,477 @@ mod jlcpcb_database_tests {
 
         assert_eq!(std::fs::read(destination).unwrap(), b"new");
         assert!(!backup.exists());
+    }
+
+    fn serve_responses(
+        handler: impl Fn(&str) -> (u16, &'static str, Vec<u8>) + Send + 'static,
+    ) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let feed = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let mut head = String::new();
+                let mut reader = std::io::BufReader::new(&socket);
+                while !head.ends_with("\r\n\r\n") {
+                    if std::io::BufRead::read_line(&mut reader, &mut head).unwrap() == 0 {
+                        break;
+                    }
+                }
+                let path = head.split(' ').nth(1).unwrap_or("");
+                let (code, reason, body) = handler(path);
+                let length = body.len();
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 {code} {reason}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(&body);
+            }
+        });
+        feed
+    }
+
+    /// A feed that refuses connections. The port stays bound while the socket lives,
+    /// so that no other test can take it and answer.
+    fn refusing_feed() -> (tokio::net::TcpSocket, String) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let feed = format!("http://{}", socket.local_addr().unwrap());
+        (socket, feed)
+    }
+
+    fn zip_single_entry(name: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[tokio::test]
+    async fn bare_relative_filename_installs_in_current_directory() {
+        const CHILD: &str = "COPPERPOUR_TEST_BARE_CATALOG_PATH_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sourcing::catalog::jlcpcb_database_tests::bare_relative_filename_installs_in_current_directory",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = dir.path().join("upstream.db");
+        seed_upstream_database(&upstream);
+        let archive = zip_single_entry("parts.db", &std::fs::read(&upstream).unwrap());
+        let feed = serve_feed(archive);
+
+        std::env::set_current_dir(dir.path()).unwrap();
+        let installed =
+            install_jlcpcb_catalog_from_feed(&feed, Path::new("jlcpcb.db"), Default::default())
+                .await
+                .expect("bare relative filename must install into cwd");
+        assert_eq!(installed.part_count, 1);
+        assert!(dir.path().join("jlcpcb.db").is_file());
+    }
+
+    #[tokio::test]
+    async fn install_error_variants_pin_every_failure_stage() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // PrepareDirectory when a regular file occupies the parent path.
+        let blocking_file = dir.path().join("not_a_dir");
+        std::fs::write(&blocking_file, b"block").unwrap();
+        let feed = serve_responses(|_| (404, "Not Found", Vec::new()));
+        let err = install_jlcpcb_catalog_from_feed(
+            &feed,
+            &blocking_file.join("jlcpcb.db"),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::PrepareDirectory { .. }),
+            "{err:?}"
+        );
+
+        let target = dir.path().join("jlcpcb.db");
+
+        // FeedHttpStatus on manifest 404.
+        let manifest_404 = serve_responses(|_| (404, "Not Found", Vec::new()));
+        let err = install_jlcpcb_catalog_from_feed(&manifest_404, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::FeedHttpStatus { status, .. } if status == reqwest::StatusCode::NOT_FOUND),
+            "{err:?}"
+        );
+
+        // FeedHttpStatus on chunk 404.
+        let chunk_404 = serve_responses(|path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (404, "Not Found", Vec::new())
+            }
+        });
+        let err = install_jlcpcb_catalog_from_feed(&chunk_404, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::FeedHttpStatus { status, .. } if status == reqwest::StatusCode::NOT_FOUND),
+            "{err:?}"
+        );
+
+        // FeedRequest on an unreachable localhost port.
+        let (_socket, dead_feed) = refusing_feed();
+        let err = install_jlcpcb_catalog_from_feed(&dead_feed, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::FeedRequest { .. }),
+            "{err:?}"
+        );
+
+        // InvalidFeedData for bad manifest, corrupt zip, multi-entry zip, non-SQLite, and empty parts.
+        let bad_manifest = serve_responses(|_| (200, "OK", b"nope".to_vec()));
+        let err = install_jlcpcb_catalog_from_feed(&bad_manifest, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::InvalidFeedData { .. }),
+            "{err:?}"
+        );
+
+        let corrupt_zip = serve_responses(|path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", b"not-a-zip".to_vec())
+            }
+        });
+        let err = install_jlcpcb_catalog_from_feed(&corrupt_zip, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::InvalidFeedData { .. }),
+            "{err:?}"
+        );
+
+        let mut multi_zip_buf = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        multi_zip_buf
+            .start_file("a.db", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        multi_zip_buf.write_all(b"a").unwrap();
+        multi_zip_buf
+            .start_file("b.db", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        multi_zip_buf.write_all(b"b").unwrap();
+        let multi_zip = multi_zip_buf.finish().unwrap().into_inner();
+        let multi_feed = serve_responses(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", multi_zip.clone())
+            }
+        });
+        let err = install_jlcpcb_catalog_from_feed(&multi_feed, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::InvalidFeedData { .. }),
+            "{err:?}"
+        );
+
+        // This archive opens, and fails when its entry is decompressed.
+        let mut corrupt_entry = zip_single_entry("parts.db", &[b'a'; 4096]);
+        let data = zip::ZipArchive::new(io::Cursor::new(&corrupt_entry))
+            .unwrap()
+            .by_index(0)
+            .unwrap()
+            .data_start()
+            .unwrap() as usize;
+        corrupt_entry[data] = 0xff;
+        let corrupt_entry_feed = serve_responses(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", corrupt_entry.clone())
+            }
+        });
+        let err =
+            install_jlcpcb_catalog_from_feed(&corrupt_entry_feed, &target, Default::default())
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(&err, CatalogInstallError::InvalidFeedData { reason }
+                if reason.contains("decompress")),
+            "{err:?}"
+        );
+
+        let non_sqlite_zip = zip_single_entry("parts.db", b"definitely not sqlite");
+        let non_sqlite_feed = serve_responses(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", non_sqlite_zip.clone())
+            }
+        });
+        let err = install_jlcpcb_catalog_from_feed(&non_sqlite_feed, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::InvalidFeedData { .. }),
+            "{err:?}"
+        );
+
+        let empty_upstream = dir.path().join("empty.db");
+        rusqlite::Connection::open(&empty_upstream)
+            .unwrap()
+            .execute_batch(
+                "CREATE VIRTUAL TABLE parts USING fts5 (
+                     \"LCSC Part\", \"First Category\", \"Second Category\", \"MFR.Part\",
+                     \"Package\", \"Manufacturer\", \"Library Type\", \"Description\",
+                     \"Datasheet\", \"Price\", \"Stock\"
+                 );",
+            )
+            .unwrap();
+        let empty_zip = zip_single_entry("parts.db", &std::fs::read(&empty_upstream).unwrap());
+        let empty_feed = serve_responses(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", empty_zip.clone())
+            }
+        });
+        let err = install_jlcpcb_catalog_from_feed(&empty_feed, &target, Default::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::InvalidFeedData { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_disk_on_the_last_archive_write_is_reported() {
+        // `/dev/full` refuses every write with "no space left on device".
+        let mut archive = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .await
+            .unwrap();
+        archive.write_all(b"last chunk").await.unwrap();
+        let err = finish_staged_archive(archive).await.unwrap_err();
+        assert!(
+            matches!(&err, CatalogInstallError::StagingIo { source, .. }
+                if source.kind() == io::ErrorKind::StorageFull),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn an_uncertain_replacement_keeps_only_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let uncertain = || {
+            Err(CatalogInstallError::ReplaceUncertain {
+                destination: dir.path().join("jlcpcb.db"),
+                reason: "rollback failed".to_owned(),
+            })
+        };
+        let staging = |files: &[&str]| {
+            let work_dir = tempfile::tempdir_in(dir.path()).unwrap();
+            for name in files {
+                std::fs::write(work_dir.path().join(name), name).unwrap();
+            }
+            let folder = work_dir.path().to_path_buf();
+            (work_dir, folder.join("previous.db"), folder)
+        };
+        let staged = [JLCPCB_FEED_ARCHIVE, "upstream.db", "copperpour.db"];
+
+        let (work_dir, backup, folder) = staging(&[&staged[..], &["previous.db"]].concat());
+        let message = keep_backup_if_uncertain(uncertain(), work_dir, &backup)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("rollback failed"), "{message}");
+        assert!(
+            message.contains(&format!("'{}'", backup.display())),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("'{}'", folder.display())),
+            "{message}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["previous.db"]);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"previous.db");
+
+        // Without a backup there is nothing to keep, and the message says nothing of one.
+        let (work_dir, backup, folder) = staging(&staged);
+        let err = keep_backup_if_uncertain(uncertain(), work_dir, &backup).unwrap_err();
+        assert!(!err.to_string().contains("preserved"), "{err}");
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_damaged_build_is_not_blamed_on_the_feed() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE components (Stock INTEGER CHECK (Stock >= 0));")
+            .unwrap();
+        check_built_database(&conn, &CatalogInstall::default()).unwrap();
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO components VALUES (-1);
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+        let err = check_built_database(&conn, &CatalogInstall::default()).unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::InvalidBuild { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn replace_and_verify_classify_failed_vs_uncertain_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("jlcpcb.db");
+        let staged = dir.path().join("staged.db");
+        let backup = dir.path().join("previous.db");
+        std::fs::write(&destination, b"old").unwrap();
+        std::fs::write(&staged, b"new-bytes").unwrap();
+
+        // Fail moving destination to backup -> ReplaceFailed.
+        let err = replace_jlcpcb_database_with(
+            &staged,
+            &destination,
+            &backup,
+            |_, _| Err(io::Error::new(io::ErrorKind::PermissionDenied, "locked")),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::ReplaceFailed { .. }),
+            "{err:?}"
+        );
+
+        // Fail installing staged, rollback succeeds -> ReplaceFailed.
+        let mut calls = 0;
+        let err = replace_jlcpcb_database_with(
+            &staged,
+            &destination,
+            &backup,
+            |_, _| {
+                calls += 1;
+                if calls == 2 {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::ReplaceFailed { .. }),
+            "{err:?}"
+        );
+        assert_eq!(calls, 3);
+
+        // Fail installing staged AND rollback -> ReplaceUncertain.
+        let mut calls = 0;
+        let err = replace_jlcpcb_database_with(
+            &staged,
+            &destination,
+            &backup,
+            |_, _| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+                }
+            },
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::ReplaceUncertain { .. }),
+            "{err:?}"
+        );
+
+        // Install succeeds, backup cleanup fails -> ReplaceUncertain.
+        let err = replace_jlcpcb_database_with(
+            &staged,
+            &destination,
+            &backup,
+            |_, _| Ok(()),
+            |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "held")),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CatalogInstallError::ReplaceUncertain { .. }),
+            "{err:?}"
+        );
+
+        // Post-install readback verification.
+        assert!(verify_installed_catalog(&staged, 9).is_ok());
+        assert!(matches!(
+            verify_installed_catalog(&staged, 10),
+            Err(CatalogInstallError::ReplaceUncertain { .. })
+        ));
+        assert!(matches!(
+            verify_installed_catalog(&dir.path().join("missing.db"), 9),
+            Err(CatalogInstallError::ReplaceUncertain { .. })
+        ));
+        assert!(matches!(
+            verify_installed_catalog(dir.path(), 0),
+            Err(CatalogInstallError::ReplaceUncertain { .. })
+        ));
+
+        // Extract read error classification.
+        assert!(matches!(
+            classify_extract_read_error(io::Error::other("x"), true),
+            CatalogInstallError::Canceled
+        ));
+        assert!(matches!(
+            classify_extract_read_error(io::Error::new(io::ErrorKind::InvalidData, "crc"), false),
+            CatalogInstallError::InvalidFeedData { .. }
+        ));
+        assert!(matches!(
+            classify_extract_read_error(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"), false),
+            CatalogInstallError::InvalidFeedData { .. }
+        ));
+        assert!(matches!(
+            classify_extract_read_error(io::Error::from_raw_os_error(5), false),
+            CatalogInstallError::StagingIo { .. }
+        ));
+        #[cfg(unix)]
+        {
+            let invalid_input = io::Error::from_raw_os_error(22);
+            assert_eq!(invalid_input.kind(), io::ErrorKind::InvalidInput);
+            assert!(matches!(
+                classify_extract_read_error(invalid_input, false),
+                CatalogInstallError::StagingIo { .. }
+            ));
+        }
+        assert!(matches!(
+            classify_extract_read_error(io::Error::new(io::ErrorKind::StorageFull, "full"), false),
+            CatalogInstallError::StagingIo { .. }
+        ));
     }
 }
