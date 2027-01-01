@@ -458,17 +458,17 @@ type PartGroup<'a> = (&'a NewGroupKey, Entry, BTreeSet<u32>);
 /// numbers are reserved per project across every sheet instance in the file,
 /// and a designator shared across instances is a duplicate unless it is the
 /// units of one package. Instance records of other projects are never planned
-/// or edited. Numbers used on the project's other sheets arrive through
-/// `reserved` (see [`reserved_on_other_sheets`]); duplicates that already
-/// exist across files are found only when every file is planned together
-/// (see [`SheetOrder`]).
+/// or edited. The project's other sheets arrive through `others` (see
+/// [`placements_on_other_sheets`]), for the numbers they use and the units
+/// their packages hold; duplicates that already exist across files are found
+/// only when every file is planned together (see [`SheetOrder`]).
 #[cfg(test)]
 pub(crate) fn plan_annotation(
     symbols: &[PlacedSymbol],
     project: &str,
     resolve_duplicates: bool,
 ) -> AnnotationPlan {
-    plan_annotation_reserving(symbols, project, &Reserved::default(), resolve_duplicates)
+    plan_annotation_beside(symbols, project, &[], resolve_duplicates)
 }
 
 /// Numbers in use per prefix on the project's other sheets, so the file being
@@ -486,19 +486,19 @@ pub(crate) struct SheetOrder {
     pub schematic: BTreeMap<String, String>,
 }
 
-pub(crate) fn plan_annotation_reserving(
+fn plan_annotation_beside(
     symbols: &[PlacedSymbol],
     project: &str,
-    reserved: &Reserved,
+    others: &[(String, PlacedSymbol)],
     resolve_duplicates: bool,
 ) -> AnnotationPlan {
-    plan_annotation_in(symbols, project, reserved, resolve_duplicates, None)
+    plan_annotation_in(symbols, project, others, resolve_duplicates, None)
 }
 
 fn plan_annotation_in(
     symbols: &[PlacedSymbol],
     project: &str,
-    reserved: &Reserved,
+    others: &[(String, PlacedSymbol)],
     resolve_duplicates: bool,
     sheets: Option<&SheetOrder>,
 ) -> AnnotationPlan {
@@ -589,7 +589,7 @@ fn plan_annotation_in(
 
     // Numbers in use anywhere in the project, per prefix: the other sheets'
     // first, then every instance in this file.
-    let mut used: BTreeMap<String, BTreeSet<u32>> = reserved.clone();
+    let mut used: BTreeMap<String, BTreeSet<u32>> = reserved_numbers(others, project);
     let mut groups: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
     let mut unannotated: Vec<(usize, usize)> = Vec::new();
     for &(si, pi) in &entries {
@@ -689,23 +689,23 @@ fn plan_annotation_in(
     // stays unannotated rather than opening a package eeschema would not.
     let mut split: BTreeSet<NewGroupKey> = BTreeSet::new();
     let mut joins: BTreeSet<NewGroupKey> = BTreeSet::new();
-    if sheets.is_some() {
-        let mut by_part: BTreeMap<PartKey, Vec<PartGroup>> = BTreeMap::new();
-        for (key, group) in &new_groups {
-            if symbols[group[0].0].unit_count.is_none_or(|count| count < 2) {
-                continue;
-            }
-            let leftmost = group
-                .iter()
-                .copied()
-                .min_by(|&a, &b| order(a, b))
-                .unwrap_or(group[0]);
-            let units = group.iter().map(|&(si, _)| symbols[si].unit).collect();
-            by_part
-                .entry((key.1.clone(), key.2.clone(), key.3.clone()))
-                .or_default()
-                .push((key, leftmost, units));
+    let mut by_part: BTreeMap<PartKey, Vec<PartGroup>> = BTreeMap::new();
+    for (key, group) in &new_groups {
+        if symbols[group[0].0].unit_count.is_none_or(|count| count < 2) {
+            continue;
         }
+        let leftmost = group
+            .iter()
+            .copied()
+            .min_by(|&a, &b| order(a, b))
+            .unwrap_or(group[0]);
+        let units = group.iter().map(|&(si, _)| symbols[si].unit).collect();
+        by_part
+            .entry((key.1.clone(), key.2.clone(), key.3.clone()))
+            .or_default()
+            .push((key, leftmost, units));
+    }
+    if sheets.is_some() {
         for groups in by_part.values_mut() {
             groups.sort_by(|a, b| order(a.1, b.1));
             for (index, (key, _, units)) in groups.iter().enumerate() {
@@ -717,27 +717,40 @@ fn plan_annotation_in(
                 }
             }
         }
-        // Nor is it reproduced for a package already numbered, eeschema's
-        // first choice: numbering the earlier group alone would otherwise
-        // leave the later one, on the next call, to open a package eeschema
-        // would not.
-        for (reference, placed) in &groups {
-            let first = &symbols[placed[0].0];
-            if placed.iter().any(|&(si, _)| {
-                symbols[si].lib_item != first.lib_item || symbols[si].value != first.value
-            }) {
-                continue;
-            }
-            let part = (
-                parse_designator(reference).prefix,
-                first.lib_item.clone(),
-                first.value.clone(),
-            );
-            let held: BTreeSet<u32> = placed.iter().map(|&(si, _)| symbols[si].unit).collect();
-            for (key, _, units) in by_part.get(&part).into_iter().flatten() {
-                if units.iter().any(|unit| !held.contains(unit)) {
-                    joins.insert((*key).clone());
-                }
+    }
+    // Nor is it reproduced for a package already numbered, here or on another
+    // sheet, eeschema's first choice: numbering the earlier group alone would
+    // otherwise leave the later one, on the next call, to open a package
+    // eeschema would not.
+    // A package whose units differ in value holds them all, and a new unit of
+    // any of those values could be one it lacks.
+    let mut held: BTreeMap<(&str, &str), BTreeSet<u32>> = BTreeMap::new();
+    let mut numbered: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    let here = groups.iter().flat_map(|(&reference, placed)| {
+        placed.iter().map(move |&(si, _)| (reference, &symbols[si]))
+    });
+    let elsewhere = others.iter().flat_map(|(_, symbol)| {
+        let own = symbol.paths.iter().filter(|p| p.project == project);
+        own.map(move |entry| (entry.reference.as_str(), symbol))
+    });
+    for (reference, symbol) in here.chain(elsewhere) {
+        if parse_designator(reference).number.is_some() {
+            held.entry((reference, &symbol.lib_item))
+                .or_default()
+                .insert(symbol.unit);
+            numbered.insert((reference, &symbol.lib_item, &symbol.value));
+        }
+    }
+    for (reference, lib_item, value) in numbered {
+        let held = &held[&(reference, lib_item)];
+        let part = (
+            parse_designator(reference).prefix,
+            lib_item.to_string(),
+            value.to_string(),
+        );
+        for (key, _, units) in by_part.get(&part).into_iter().flatten() {
+            if units.iter().any(|unit| !held.contains(unit)) {
+                joins.insert((*key).clone());
             }
         }
     }
@@ -1202,10 +1215,18 @@ pub(crate) fn reserved_on_other_sheets(
     target: &Path,
     project: &str,
 ) -> (Reserved, Vec<String>, Vec<String>) {
-    let mut reserved = Reserved::new();
     let (placements, consulted, unreadable) =
         placements_on_other_sheets([root.to_path_buf()], target);
-    for (_, symbol) in &placements {
+    (
+        reserved_numbers(&placements, project),
+        consulted,
+        unreadable,
+    )
+}
+
+fn reserved_numbers(placements: &[(String, PlacedSymbol)], project: &str) -> Reserved {
+    let mut reserved = Reserved::new();
+    for (_, symbol) in placements {
         for entry in symbol.paths.iter().filter(|p| p.project == project) {
             let designator = parse_designator(&entry.reference);
             if let Some(number) = designator.number {
@@ -1216,7 +1237,7 @@ pub(crate) fn reserved_on_other_sheets(
             }
         }
     }
-    (reserved, consulted, unreadable)
+    reserved
 }
 
 /// Placed symbols, each with the file it is on.
@@ -1591,11 +1612,8 @@ fn annotate_file_with_persistence(
         Ok(selected) => selected,
         Err(refusal) => return refusal,
     };
-    let (reserved, other_sheets, unreadable_sheets) = match &root {
-        Some(root) => reserved_on_other_sheets(root, path, &project),
-        None => (Reserved::new(), Vec::new(), Vec::new()),
-    };
-    let plan = plan_annotation_reserving(&before, &project, &reserved, options.resolve_duplicates);
+    let (others, other_sheets, unreadable_sheets) = placements_on_other_sheets(root, path);
+    let plan = plan_annotation_beside(&before, &project, &others, options.resolve_duplicates);
     let target = path.display().to_string();
     let requested = plan.assignments.len() + plan.unresolved.len();
 
@@ -1633,8 +1651,8 @@ fn annotate_file_with_persistence(
                 .to_string()
         } else {
             format!(
-                "Nothing was written: no designator needed a number, but the listed groups are \
-                 unresolved.{}",
+                "{}{}",
+                nothing_written(&plan),
                 child_sheet_note(child_sheets)
             )
         });
@@ -1739,7 +1757,7 @@ fn annotate_file_with_persistence(
     }
     // What still needs a decision after the write, read from the file.
     let remaining =
-        plan_annotation_reserving(&committed, &project, &reserved, options.resolve_duplicates);
+        plan_annotation_beside(&committed, &project, &others, options.resolve_duplicates);
     let status = if remaining.assignments.is_empty() && remaining.unresolved.is_empty() {
         OutcomeStatus::Complete
     } else {
@@ -1779,6 +1797,16 @@ fn annotate_file_with_persistence(
             retry_for(&remaining, options.resolve_duplicates),
         ),
     )
+}
+
+/// What a call that assigned nothing says of a plan with unresolved groups.
+fn nothing_written(plan: &AnnotationPlan) -> &'static str {
+    if plan.unannotated_before == 0 {
+        "Nothing was written: no designator needed a number, but the listed groups are unresolved."
+    } else {
+        "Nothing was written: no designator could be numbered, and the listed groups are \
+         unresolved."
+    }
 }
 
 /// What a file-scope call says of the sheets a file places; nothing when it
@@ -1915,13 +1943,7 @@ fn plan_hierarchy(
         file_of.insert(instance.path.clone(), instance.file);
     }
     let flat: Vec<PlacedSymbol> = symbols.iter().flatten().cloned().collect();
-    let plan = plan_annotation_in(
-        &flat,
-        project,
-        &Reserved::new(),
-        resolve_duplicates,
-        Some(&order),
-    );
+    let plan = plan_annotation_in(&flat, project, &[], resolve_duplicates, Some(&order));
     Ok(HierarchyPlan {
         symbols,
         file_of,
@@ -2302,14 +2324,8 @@ fn annotate_hierarchy_with_persistence(
                 "Nothing to annotate: every designator is numbered and unique across the \
                  hierarchy's {instances} sheet instance(s)."
             )
-        } else if plan.unannotated_before == 0 {
-            "Nothing was written: no designator needed a number, but the listed groups are \
-             unresolved."
-                .to_string()
         } else {
-            "Nothing was written: no designator could be numbered, and the listed groups are \
-             unresolved."
-                .to_string()
+            nothing_written(plan).to_string()
         });
         return outcome::attach(
             CallToolResult::json(&response),
@@ -3224,6 +3240,97 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_a_numbered_part_lacks_stays_unresolved() {
+        // Two units of the tube are U1; its heater, unit 3, is not numbered.
+        let heater = symbols_of(MULTI_UNIT)
+            .into_iter()
+            .find(|s| s.property_reference == "U1" && s.unit == 3)
+            .unwrap();
+        for reference in ["U?", ""] {
+            let content = set_every_reference(MULTI_UNIT, &heater.uuid, reference);
+            let (_dir, path) = write_fixture(&content);
+            let body = response_json(&annotate_file(&path, AnnotateOptions::default()));
+            assert_eq!(body["outcome"]["status"], "partial", "{body}");
+            assert_eq!(body["assigned"], json!([]), "{body}");
+            assert_eq!(
+                body["unresolved"][0]["reason"], REASON_JOINS_PACKAGE,
+                "{body}"
+            );
+            assert_eq!(body["unresolved"][0]["uuids"], json!([heater.uuid]));
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.contains("no designator could be numbered"),
+                "{message}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn packages_are_read_with_their_units_on_other_sheets() {
+        let tube: Vec<PlacedSymbol> = symbols_of(MULTI_UNIT)
+            .into_iter()
+            .filter(|s| s.property_reference == "U1")
+            .collect();
+        let project = sole_project(&tube);
+        let numbered = |symbol: &PlacedSymbol, project: &str, reference: &str| {
+            let mut symbol = symbol.clone();
+            symbol.property_reference = reference.to_string();
+            symbol.paths[0].reference = reference.to_string();
+            symbol.paths[0].project = project.to_string();
+            symbol
+        };
+        let new: Vec<PlacedSymbol> = tube.iter().map(|s| numbered(s, &project, "U?")).collect();
+        let plan = |own: &[PlacedSymbol], other: PlacedSymbol| {
+            plan_annotation_beside(own, &project, &[("other".to_string(), other)], false)
+        };
+
+        // One unit of a U1 on another sheet: these three could be its missing ones.
+        let held = plan(&new, numbered(&tube[0], &project, "U1"));
+        assert!(held.assignments.is_empty(), "{held:?}");
+        assert_eq!(held.unresolved[0].reason, REASON_JOINS_PACKAGE);
+
+        // Another project's U1 and a unit with no number are no such part.
+        for (owner, reference) in [("another", "U1"), (project.as_str(), "U?")] {
+            let free = plan(&new, numbered(&tube[0], owner, reference));
+            assert!(free.unresolved.is_empty(), "{free:?}");
+            assert!(free.assignments.iter().all(|a| a.to == "U1"), "{free:?}");
+        }
+
+        // A U1 whose units differ in value still lacks the heater.
+        let mut own = tube[..2].to_vec();
+        own[0].value = "ECC82".to_string();
+        own.push(new[2].clone());
+        let mixed = plan_annotation(&own, &project, false);
+        assert!(mixed.assignments.is_empty(), "{mixed:?}");
+        assert!(
+            mixed
+                .unresolved
+                .iter()
+                .any(|u| u.reason == REASON_JOINS_PACKAGE),
+            "{mixed:?}"
+        );
+
+        // With the heater numbered too it lacks nothing, so a loose unit is new.
+        own[2] = tube[2].clone();
+        own.push(new[0].clone());
+        let complete = plan_annotation(&own, &project, false);
+        assert_eq!(complete.assignments.len(), 1, "{complete:?}");
+        assert_eq!(complete.assignments[0].to, "U2", "{complete:?}");
+
+        // A U1 whose last unit is on another sheet lacks nothing.
+        let mut own = new.clone();
+        own.extend(tube[..2].iter().cloned());
+        let second = plan(&own, tube[2].clone());
+        assert!(second.unresolved.is_empty(), "{second:?}");
+        assert_eq!(second.assignments.len(), 3, "{second:?}");
+        assert!(
+            second.assignments.iter().all(|a| a.to == "U2"),
+            "{second:?}"
+        );
+    }
+
+    #[test]
     fn unannotated_units_forming_two_packages_are_not_guessed() {
         let symbols = symbols_of(MULTI_UNIT);
         let units: Vec<String> = symbols
@@ -3482,6 +3589,11 @@ mod tests {
             },
         ));
         assert_eq!(body["outcome"]["status"], "partial", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("no designator needed a number"),
+            "{message}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
@@ -4935,5 +5047,53 @@ mod tests {
             4,
             "{again}"
         );
+    }
+
+    #[test]
+    fn a_child_sheet_call_does_not_split_a_part_numbered_on_the_root() {
+        // The root's IC1 has only unit 1; the strip has only unit 2, not yet
+        // numbered on any channel, and its resistors are not numbered either.
+        let root_source =
+            include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
+        let unit = |content: &str, unit: u32| {
+            symbols_of(content)
+                .into_iter()
+                .find(|s| s.lib_symbol.ends_with("TL072CD") && s.unit == unit)
+                .unwrap()
+                .uuid
+        };
+        let (dir, _root) = multichannel_project(
+            |content| remove_symbol(content, &unit(root_source, 2)),
+            |content| {
+                let strip = remove_symbol(content, &unit(REUSED_SHEET, 1));
+                reset_designators(&strip, |p| p == "IC" || p == "R")
+            },
+        );
+        let strip = dir.path().join("channel_strip.kicad_sch");
+        let body = response_json(&annotate_file(&strip, AnnotateOptions::default()));
+        assert_eq!(body["outcome"]["status"], "partial", "{body}");
+        assert_eq!(
+            body["outcome"]["retry"]["scope"], "unresolved_designators",
+            "{body}"
+        );
+        let unresolved = body["unresolved"].as_array().unwrap();
+        assert_eq!(unresolved.len(), 4, "one per channel: {body}");
+        assert!(
+            unresolved
+                .iter()
+                .all(|u| u["reason"] == REASON_JOINS_PACKAGE),
+            "{body}"
+        );
+        let saved = symbols_of(&std::fs::read_to_string(&strip).unwrap());
+        let numbered = |prefix: &str| {
+            saved
+                .iter()
+                .flat_map(|s| &s.paths)
+                .map(|p| parse_designator(&p.reference))
+                .filter(|d| d.prefix == prefix)
+                .all(|d| d.number.is_some())
+        };
+        assert!(numbered("R"), "the resistors are numbered: {body}");
+        assert!(!numbered("IC"), "{body}");
     }
 }
