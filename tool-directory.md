@@ -1725,13 +1725,15 @@ Under `auto`, falls back to the sibling `.kicad_pro` project file (`min_text_thi
 Reports `sources` and `source_evidence`.
 
 #### `get_solder_mask_settings`
-Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the saved `.kicad_pcb`: expansion (`pad_to_mask_clearance`), minimum web width, whether bridges are allowed inside footprints, the stackup's mask colours, and how many pads and footprints override the expansion with their own margin; and from the sibling `.kicad_pro` the solder mask to copper clearance (`mask_to_copper_clearance_mm`, 0 where it holds none).
+Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the saved `.kicad_pcb`: expansion (`pad_to_mask_clearance`), minimum web width, whether bridges are allowed inside footprints, whether vias are filled and capped by the board's default (true only if both are; `via_capping` and `via_filling` are added when they differ), the stackup's mask colours, and how many pads and footprints override the expansion with their own margin; and from the sibling `.kicad_pro` the solder mask to copper clearance (`mask_to_copper_clearance_mm`, 0 where it holds none).
 
 #### `set_solder_mask_settings`
-Set `expansion_mm`, `min_web_width_mm` and `allow_bridges_in_footprints` in the board file's `(setup …)`, as KiCad writes them; a value left out is kept, and pad or footprint margins are not touched.
+Set `expansion_mm`, `min_web_width_mm`, `allow_bridges_in_footprints` and `vias_filled_and_capped` in the board file's `(setup …)`, as KiCad writes them; a value left out is kept, and pad or footprint margins are not touched.
 The default dry run returns the old and new values and a `plan_revision`; apply takes it as `expected_plan_revision`.
 kicad-cli first loads and saves a copy and nothing is written unless KiCad reads back every value; the board is read back after the write.
 Refuses a board open in KiCad (KiCad 10's IPC API cannot set these) and a board saved in a format older than KiCad 7's 20220815.
+`vias_filled_and_capped` sets both `capping` and `filling` (IPC-4761 type VII) and needs format 20250228 or later.
+It is the board's default: KiCad 10's drill, IPC-2581, ODB++ and STEP exports read only each via's own setting.
 `mask_to_copper_clearance_mm` is written to the sibling `.kicad_pro` instead, so it is set in a call of its own, without the kicad-cli and board format checks, and a project that is missing or that KiCad holds is refused.
 
 #### `set_predefined_sizes`

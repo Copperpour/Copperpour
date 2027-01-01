@@ -230,6 +230,14 @@ async fn a_board_whose_values_do_not_read_is_refused_untouched() {
             "is neither yes nor no",
         ),
         (
+            SET.replace("(capping no)", "(capping maybe)"),
+            "(capping …) is neither yes nor no",
+        ),
+        (
+            SET.replace("(filling no)", "(filling maybe)"),
+            "(filling …) is neither yes nor no",
+        ),
+        (
             SET.replace("\t(setup\n", "\t(not_setup\n"),
             "the board has no (setup …) block",
         ),
@@ -459,11 +467,11 @@ async fn a_dry_run_plans_and_writes_nothing() {
     assert_eq!(plan["source"], "file");
     assert_eq!(
         plan["before"],
-        json!({"expansion_mm": 0.05, "min_web_width_mm": 0.1, "allow_bridges_in_footprints": true})
+        json!({"expansion_mm": 0.05, "min_web_width_mm": 0.1, "allow_bridges_in_footprints": true, "vias_filled_and_capped": false})
     );
     assert_eq!(
         plan["after"],
-        json!({"expansion_mm": 0.0, "min_web_width_mm": 0.0, "allow_bridges_in_footprints": false})
+        json!({"expansion_mm": 0.0, "min_web_width_mm": 0.0, "allow_bridges_in_footprints": false, "vias_filled_and_capped": false})
     );
     assert!(
         plan["plan_revision"]
@@ -584,7 +592,7 @@ async fn the_ranges_ends_are_accepted_and_planned_exactly() {
         );
         assert_eq!(
             plan["after"],
-            json!({"expansion_mm": expansion, "min_web_width_mm": width, "allow_bridges_in_footprints": true}),
+            json!({"expansion_mm": expansion, "min_web_width_mm": width, "allow_bridges_in_footprints": true, "vias_filled_and_capped": false}),
             "{plan}"
         );
     }
@@ -593,6 +601,8 @@ async fn the_ranges_ends_are_accepted_and_planned_exactly() {
         expansion_nm: -25_400,
         min_width_nm: 127_000,
         bridges: false,
+        capping: false,
+        filling: false,
     };
     let written = edited(ZERO, target).unwrap();
     assert!(mask_lines(&written).contains("(pad_to_mask_clearance -0.0254)\n\t\t(solder_mask_min_width 0.127)\n\t\t(allow_soldermask_bridges_in_footprints no)"), "{}", mask_lines(&written));
@@ -742,7 +752,7 @@ async fn a_board_older_than_the_bridges_flag_is_not_written() {
     }
     let unversioned = SET.replace("\t(version 20260206)\n", "");
     assert!(
-        older_than_the_bridges_flag(&unversioned)
+        older_than(&unversioned, BRIDGES_FLAG_VERSION, BRIDGES)
             .unwrap()
             .contains("version none")
     );
@@ -758,6 +768,8 @@ async fn missing_nodes_go_after_the_stackup() {
         expansion_nm: 50_000,
         min_width_nm: 100_000,
         bridges: true,
+        capping: false,
+        filling: false,
     };
     assert_eq!(edited(&text, target).unwrap(), with_overrides());
 }
@@ -1046,6 +1058,7 @@ async fn a_clearance_beside_a_board_value_is_refused() {
         ("expansion_mm", json!(0)),
         ("min_web_width_mm", json!(0)),
         ("allow_bridges_in_footprints", json!(false)),
+        ("vias_filled_and_capped", json!(true)),
     ] {
         let mut args = to_clearance(&board, 0.0);
         args[field] = value;
@@ -1213,4 +1226,140 @@ async fn live_drc_follows_the_written_clearance() {
             "{set_to:?}"
         );
     }
+}
+
+// ─── Vias filled and capped ───────────────────────────────────────────────────
+
+/// SET, where KiCad wrote `(capping no)` and `(filling no)`, with these instead.
+fn with_vias(capping: &str, filling: &str) -> String {
+    let text = SET
+        .replace("(capping no)", &format!("(capping {capping})"))
+        .replace("(filling no)", &format!("(filling {filling})"));
+    assert!(text.contains(&format!("(capping {capping})")));
+    assert!(text.contains(&format!("(filling {filling})")));
+    text
+}
+
+fn without_via_nodes() -> String {
+    let text = SET
+        .replace("\t\t(capping no)\n", "")
+        .replace("\t\t(filling no)\n", "");
+    assert!(!text.contains("(capping") && !text.contains("(filling"));
+    text
+}
+
+#[tokio::test]
+async fn a_read_reports_vias_filled_and_capped_only_if_both_are() {
+    for (text, both, apart) in [
+        (with_vias("yes", "yes"), true, None),
+        (with_vias("no", "no"), false, None),
+        (with_vias("yes", "no"), false, Some((true, false))),
+        (with_vias("no", "yes"), false, Some((false, true))),
+        (without_via_nodes(), false, None),
+    ] {
+        let (_dir, board) = board_from(&text);
+        let result = handle_get(&json!({"board": board}), &ctx_talking_to(String::new()))
+            .await
+            .unwrap();
+        let values = body(&result)["solder_mask"].clone();
+        assert_eq!(values["vias_filled_and_capped"], both, "{values}");
+        assert_eq!(
+            values.get("via_capping"),
+            apart.map(|a| json!(a.0)).as_ref(),
+            "{values}"
+        );
+        assert_eq!(
+            values.get("via_filling"),
+            apart.map(|a| json!(a.1)).as_ref(),
+            "{values}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn setting_vias_filled_and_capped_changes_those_two_lines_alone() {
+    let yes = with_vias("yes", "yes");
+    for (from, value, to) in [
+        (SET.to_string(), true, yes.clone()),
+        (yes.clone(), false, SET.to_string()),
+        (with_vias("yes", "no"), true, yes.clone()),
+        (with_vias("no", "yes"), true, yes.clone()),
+        // Missing nodes go where KiCad puts them.
+        (without_via_nodes(), true, yes.clone()),
+    ] {
+        let (dir, board) = board_from(&from);
+        let ctx = ctx_with_cli(&noop_cli(dir.path()));
+        let args = json!({"board": board, "vias_filled_and_capped": value});
+        let plan = body(&set(args.clone(), &ctx).await);
+        assert_eq!(plan["changed"], true, "{plan}");
+        assert_eq!(plan["after"]["vias_filled_and_capped"], value, "{plan}");
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), from);
+        let (_, applied) = apply(args, &ctx).await;
+        assert!(!applied.is_error, "{}", body(&applied));
+        assert_eq!(body(&applied)["readback_verified"], true);
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), to);
+    }
+}
+
+#[tokio::test]
+async fn vias_left_out_are_kept_as_the_board_has_them() {
+    for text in [
+        with_vias("yes", "no"),
+        with_vias("yes", "yes"),
+        without_via_nodes(),
+    ] {
+        let (dir, board) = board_from(&text);
+        let ctx = ctx_with_cli(&noop_cli(dir.path()));
+        let (_, applied) = apply(json!({"board": board, "expansion_mm": 0}), &ctx).await;
+        assert!(!applied.is_error, "{}", body(&applied));
+        assert_eq!(
+            std::fs::read_to_string(&board).unwrap(),
+            text.replace("(pad_to_mask_clearance 0.05)", "(pad_to_mask_clearance 0)")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_board_older_than_the_via_protection_nodes_does_not_get_them() {
+    for (version, refused) in [("20241229", true), ("20250227", true), ("20250228", false)] {
+        let text =
+            without_via_nodes().replace("(version 20260206)", &format!("(version {version})"));
+        assert!(text.contains(&format!("(version {version})")));
+        for value in [true, false] {
+            let (dir, board) = board_from(&text);
+            let ctx = ctx_with_cli(&noop_cli(dir.path()));
+            let args = json!({"board": board, "vias_filled_and_capped": value});
+            let plan = body(&set(args, &ctx).await);
+            if refused {
+                assert_eq!(plan["error"]["kind"], "plan_blocked", "{plan}");
+                let said = plan.to_string();
+                assert!(said.contains(&format!("version {version}")), "{plan}");
+                assert!(said.contains("20250228, the first with (capping"), "{plan}");
+            } else {
+                assert_eq!(plan["changed"], value, "{plan}");
+            }
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), text);
+        }
+        // The other values are still written.
+        let (dir, board) = board_from(&text);
+        let ctx = ctx_with_cli(&noop_cli(dir.path()));
+        let (_, applied) = apply(json!({"board": board, "expansion_mm": 0}), &ctx).await;
+        assert!(!applied.is_error, "{}", body(&applied));
+        let written = std::fs::read_to_string(&board).unwrap();
+        assert!(!written.contains("(capping") && !written.contains("(filling"));
+    }
+}
+
+#[tokio::test]
+async fn a_plan_does_not_apply_another_value_for_the_vias() {
+    let (dir, board) = board_from(SET);
+    let ctx = ctx_with_cli(&noop_cli(dir.path()));
+    let mut args = json!({"board": board, "vias_filled_and_capped": true});
+    let plan = body(&set(args.clone(), &ctx).await);
+    args["vias_filled_and_capped"] = json!(false);
+    args["dry_run"] = json!(false);
+    args["expected_plan_revision"] = plan["plan_revision"].clone();
+    let result = set(args, &ctx).await;
+    assert_eq!(extract_error_kind(&result).as_deref(), Some("stale_target"));
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
 }
