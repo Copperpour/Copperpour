@@ -825,3 +825,91 @@ fn binstall_metadata_matches_release_archive_layout() {
         }
     }
 }
+
+#[test]
+fn workspace_package_homepage_is_inherited_by_all_members() {
+    let root = repository_root();
+    let workspace_toml: toml::Value = toml::from_str(
+        &std::fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml"),
+    )
+    .expect("parse root Cargo.toml");
+
+    let homepage = workspace_toml["workspace"]["package"]["homepage"]
+        .as_str()
+        .expect("[workspace.package].homepage must be set");
+    assert_eq!(
+        homepage, "https://copperpour.org",
+        "[workspace.package].homepage must point to the canonical website URL without a trailing slash"
+    );
+
+    let members = workspace_toml["workspace"]["members"]
+        .as_array()
+        .expect("[workspace].members must be an array");
+    assert!(!members.is_empty(), "[workspace].members must not be empty");
+    for member in members {
+        let member_dir = member
+            .as_str()
+            .expect("workspace member path must be a string");
+        let manifest_path = root.join(member_dir).join("Cargo.toml");
+        let manifest: toml::Value = toml::from_str(
+            &std::fs::read_to_string(&manifest_path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display())),
+        )
+        .unwrap_or_else(|e| panic!("parse {}: {e}", manifest_path.display()));
+        assert_eq!(
+            manifest["package"]["homepage"]["workspace"].as_bool(),
+            Some(true),
+            "{member_dir}/Cargo.toml must inherit homepage from the workspace"
+        );
+    }
+}
+
+#[test]
+fn site_index_declares_canonical_and_open_graph_metadata() {
+    let root = repository_root();
+    let html = std::fs::read_to_string(root.join("site/index.html")).expect("read site/index.html");
+    let (_, after_head_open) = html.split_once("<head>").expect("site must have <head>");
+    let (head, _) = after_head_open
+        .split_once("</head>")
+        .expect("site must close <head>");
+    // Drop comments, so a commented-out tag does not count.
+    let active_head: String = head
+        .split("<!--")
+        .enumerate()
+        .map(|(index, part)| match index {
+            0 => part,
+            _ => part.split_once("-->").map_or("", |(_, rest)| rest),
+        })
+        .collect();
+    let expected = [
+        r#"<link rel="canonical" href="https://copperpour.org/">"#,
+        r#"<meta property="og:type" content="website">"#,
+        r#"<meta property="og:url" content="https://copperpour.org/">"#,
+        r#"<meta property="og:title" content="Copperpour: AI-assisted PCB design for KiCad 10 and 11">"#,
+        r#"<meta property="og:description" content="Copperpour is an open-source KiCad 10 and 11 plugin and MCP server that lets Claude and other AI assistants design schematics and PCBs.">"#,
+        r#"<meta property="og:image" content="https://copperpour.org/social-card.png">"#,
+        r#"<meta property="og:image:width" content="1200">"#,
+        r#"<meta property="og:image:height" content="630">"#,
+        r#"<meta property="og:image:alt" content="Copperpour: AI-assisted PCB design for KiCad 10 and 11">"#,
+    ];
+    for tag in expected {
+        assert!(
+            active_head.contains(tag),
+            "site/index.html <head> must include metadata tag: {tag}"
+        );
+    }
+    // Link previews drop images under 200x200, so check the real size, not just the tags.
+    let card = std::fs::read(root.join("site/social-card.png"))
+        .expect("site/social-card.png referenced by og:image must exist");
+    assert!(
+        card.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "site/social-card.png must be a PNG"
+    );
+    // IHDR is always the first chunk: width and height are big-endian at bytes 16 and 20.
+    let dimension = |at: usize| u32::from_be_bytes(card[at..at + 4].try_into().unwrap());
+    assert_eq!(
+        (dimension(16), dimension(20)),
+        (1200, 630),
+        "site/social-card.png must match og:image:width and og:image:height"
+    );
+}

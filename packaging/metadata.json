@@ -8,12 +8,12 @@
   "author": {
     "name": "Copperpour",
     "contact": {
-      "web": "https://github.com/Copperpour"
+      "web": "https://copperpour.org"
     }
   },
   "license": "AGPL-3.0-only",
   "resources": {
-    "homepage": "https://github.com/Copperpour/Copperpour",
+    "homepage": "https://copperpour.org",
     "repository": "https://github.com/Copperpour/Copperpour",
     "bugtracker": "https://github.com/Copperpour/Copperpour/issues"
   },

@@ -64,7 +64,7 @@ class RenderHomebrewFormulaTests(unittest.TestCase):
         self.assertEqual(version, "0.21.1")
         self.assertIn('version "0.21.1"', formula)
         self.assertIn('license "AGPL-3.0-only"', formula)
-        self.assertIn('homepage "https://github.com/Copperpour/Copperpour"', formula)
+        self.assertIn('homepage "https://copperpour.org"', formula)
         self.assertIn('bin.install "copperpour"', formula)
         self.assertIn(
             'assert_match "copperpour #{version}", shell_output("#{bin}/copperpour --version")',

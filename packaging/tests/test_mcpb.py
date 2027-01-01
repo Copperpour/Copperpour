@@ -55,6 +55,21 @@ class ManifestTemplateTests(unittest.TestCase):
     def test_license_matches_crate_license(self):
         self.assertEqual(template()["license"], "AGPL-3.0-only")
 
+    def test_template_uses_copperpour_org_website_urls(self):
+        manifest = template()
+        self.assertEqual(manifest["author"]["url"], "https://copperpour.org")
+        self.assertEqual(manifest["homepage"], "https://copperpour.org")
+        self.assertEqual(
+            manifest["repository"]["url"], "https://github.com/Copperpour/Copperpour.git"
+        )
+        self.assertEqual(
+            manifest["documentation"],
+            "https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md",
+        )
+        self.assertEqual(
+            manifest["support"], "https://github.com/Copperpour/Copperpour/issues"
+        )
+
     def test_descriptions_quote_no_tool_or_toolset_count(self):
         manifest = template()
         for field in ("description", "long_description"):

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 
 # The exports are tested in crates/copperpour/tests/integration/plugin_ffi.rs.

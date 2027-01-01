@@ -24,6 +24,7 @@ from pathlib import Path
 
 PACKAGE_ID = "Copperpour.Copperpour"
 REPO_URL = "https://github.com/Copperpour/Copperpour"
+HOMEPAGE_URL = "https://copperpour.org"
 SCHEMA_VERSION = "1.10.0"
 EXE = "copperpour.exe"
 TAG_RE = re.compile(r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))")
@@ -100,10 +101,10 @@ Installers:
     locale = f"""\
 PackageLocale: en-US
 Publisher: Copperpour
-PublisherUrl: https://github.com/Copperpour
+PublisherUrl: {HOMEPAGE_URL}
 PublisherSupportUrl: {REPO_URL}/issues
 PackageName: Copperpour
-PackageUrl: {REPO_URL}
+PackageUrl: {HOMEPAGE_URL}
 License: AGPL-3.0-only
 LicenseUrl: {REPO_URL}/blob/v{facts['version']}/LICENSE
 ShortDescription: AI-assisted KiCad schematic and PCB design via the Model Context Protocol.
