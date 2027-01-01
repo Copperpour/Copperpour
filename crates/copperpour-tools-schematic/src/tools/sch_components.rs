@@ -506,6 +506,8 @@ pub fn tools_for_host(has_lcsc_catalog: bool) -> Vec<ToolDef> {
              Annotate does with its defaults: every '?' designator gets the first free number \
              for its prefix in the project, in ascending X per sheet instance, numbers used on \
              any sheet instance in the file are reserved, and numbered designators are kept. \
+             An empty or bare '?' designator takes the prefix of the Reference property, the \
+             symbol's other records or its library symbol, else it is reported in 'unresolved'. \
              The units of one multi-unit part (same library item, value and unit count, distinct \
              units) share one designator; when which units belong together is not proven they \
              are reported in 'unresolved', never guessed. Two separate parts sharing a \
