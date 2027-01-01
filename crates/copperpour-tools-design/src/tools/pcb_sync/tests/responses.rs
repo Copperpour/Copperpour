@@ -1549,6 +1549,13 @@ async fn sync_requires_a_fresh_plan_after_recovering_a_late_create() {
     let before = std::fs::read(&served.board).unwrap();
     let plan = served.dry_run(&netlist).await;
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::LateCreate);
+    served
+        .kicad
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .make_reply_late("CreateItems", 0);
     let (is_error, body) = served
         .sync(
             &netlist,

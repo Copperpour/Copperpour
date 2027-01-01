@@ -486,6 +486,12 @@ impl MockIpcServer {
     pub fn address(&self) -> &str {
         &self.address
     }
+
+    /// Make the client judge this server's reply to one `command` late, after
+    /// `skip` earlier ones, without waiting for the 30 s receive timeout.
+    pub fn make_reply_late(&self, command: &str, skip: usize) {
+        copperpour_ipc::client::test_hooks::make_reply_late(&self.address, command, skip);
+    }
 }
 
 impl Drop for MockIpcServer {

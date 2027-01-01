@@ -37,12 +37,13 @@ prost-types = { workspace = true, optional = true }
 default = []
 # Shared IPC doubles, write hooks, and fixture path helpers for downstream
 # tool crates' test suites. Never enable in normal dependencies.
-test-support = ["dep:nng", "dep:prost", "dep:prost-types", "copperpour-sexp/test-hooks"]
+test-support = ["dep:nng", "dep:prost", "dep:prost-types", "copperpour-ipc/test-hooks", "copperpour-sexp/test-hooks"]
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
 
 [dev-dependencies]
+copperpour-ipc = { workspace = true, features = ["test-hooks"] }
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
 nng.workspace = true
 prost.workspace = true

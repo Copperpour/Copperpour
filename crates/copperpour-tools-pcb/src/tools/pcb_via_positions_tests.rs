@@ -33,6 +33,7 @@ struct State {
     target_race: bool,
     restore_race: bool,
     failed_drop: bool,
+    /// The reply to the first update lands after the receive timeout.
     late_update: bool,
     snapshot_generation: u32,
 }
@@ -196,11 +197,6 @@ fn answer(
                     item: Some(item.clone()),
                 });
             }
-            if state.late_update && state.updates == 1 {
-                // Exercise the production 30 s receive window, including the live
-                // typed late-reply recovery path, rather than injecting an envelope.
-                std::thread::sleep(std::time::Duration::from_secs(31));
-            }
             Some(pack_any(
                 &commands::UpdateItemsResponse {
                     status: ItemRequestStatus::IrsOk as i32,
@@ -239,11 +235,15 @@ impl Scene {
         let path = dir.path().join("teardrops_kicad10.kicad_pcb");
         std::fs::write(&path, BOARD).unwrap();
         let document = board_document(path.to_str().unwrap());
+        let late_update = state.late_update;
         let state = Arc::new(Mutex::new(state));
         let held = state.clone();
         let server = spawn_kicad_holding_board(&path, move |any| {
             answer(&mut held.lock().unwrap(), &document, any)
         });
+        if late_update {
+            server.make_reply_late("UpdateItems", 0);
+        }
         let handler = crate::test_handler(crate::tools::ServerConfig {
             ipc_address: server.address().into(),
             eager_toolsets: true,
