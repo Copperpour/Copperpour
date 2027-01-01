@@ -15,6 +15,7 @@ mod navigation_target;
 pub mod pcb_sync;
 pub mod project;
 pub mod templates;
+mod test_points;
 mod viewer;
 pub use viewer::viewer_cli;
 

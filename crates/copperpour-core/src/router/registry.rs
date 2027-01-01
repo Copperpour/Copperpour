@@ -219,7 +219,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "design_review",
-        description: "AI-powered design audits: decoupling, connections, power rails, DFM, BOM health",
+        description: "AI-powered design audits: decoupling, connections, power rails, test points, DFM, BOM health",
         category: "review",
     },
     ToolsetMeta {

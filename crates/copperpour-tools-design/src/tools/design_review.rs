@@ -194,6 +194,7 @@ pub fn tools() -> Vec<ToolDef> {
             }),
             |args, ctx| async move { handle_check_bom_health(args, ctx).await }
         ),
+        super::test_points::tool(),
         super::design_requirements::tool(),
         super::file_compare::tool(),
     ]
@@ -1847,7 +1848,7 @@ fn is_supply_pin(pin: &copperpour_sexp::schematic::LibPin) -> bool {
 
 /// A ground name, as KiCad's ERC reads a power pin's name and its net's
 /// (`ERC_TESTER::TestGroundPins`, `eeschema/erc/erc.cpp`).
-fn is_ground_name(name: &str) -> bool {
+pub(super) fn is_ground_name(name: &str) -> bool {
     let upper = name.to_uppercase();
     upper.contains("GND")
         || upper == "EARTH"

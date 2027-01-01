@@ -175,6 +175,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "audit_decoupling",
     "audit_manufacturing",
     "audit_power_rails",
+    "audit_test_points",
     "check_bom_health",
     "check_design_requirements",
     "compare_kicad_files",

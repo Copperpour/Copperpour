@@ -272,7 +272,7 @@ fn bezier_edges(p: [Pt; 4]) -> Vec<Edge> {
 
 // ─── Reading the board ────────────────────────────────────────────────────────
 
-fn layer_names(node: &SexpNode) -> Vec<&str> {
+pub(super) fn layer_names(node: &SexpNode) -> Vec<&str> {
     let mut out: Vec<&str> = node.find_str("layer").into_iter().collect();
     if let Some(list) = node.find("layers") {
         let names = list.children().unwrap_or_default().iter().skip(1);
@@ -286,7 +286,7 @@ fn on_silk(layers: &[&str]) -> bool {
 }
 
 /// Which outer sides `layers` names, as `F.<kind>`, `B.<kind>` or a wildcard.
-fn outer_sides(layers: &[&str], kind: &str) -> (bool, bool) {
+pub(super) fn outer_sides(layers: &[&str], kind: &str) -> (bool, bool) {
     let on = |side: &str| {
         layers
             .iter()
