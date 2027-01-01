@@ -58,11 +58,12 @@ pub(crate) fn copy_on_open_board(
             .net_map
             .get(item.net())
             .map_or(item.net(), String::as_str);
-        let copied = wire.copied(net, 0.0, (dx, dy));
+        let mut copied = wire.copied(net, 0.0, (dx, dy));
         copper.extend(PlannedCopper::from_message(
             format!("copy of {source}"),
             &copied,
         )?);
+        client.keep_unread_fields_of(source, &mut copied)?;
         items.push(copied);
     }
 

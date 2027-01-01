@@ -254,8 +254,10 @@ impl KiCadIpcClient {
         let asked: Vec<(String, String)> = items
             .iter()
             .map(|item| {
-                let (_, holder) = net_holder(item)?.context("not a track, arc or via")?;
-                Ok((new_item(item), holder.net))
+                // A copy has KiCad 11's own encoding of what its source has.
+                let item = unread_fields::decodable(item);
+                let (_, holder) = net_holder(&item)?.context("not a track, arc or via")?;
+                Ok((new_item(&item), holder.net))
             })
             .collect::<Result<_>>()?;
         let mut before = std::collections::BTreeMap::new();

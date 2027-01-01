@@ -603,7 +603,11 @@ impl KiCadIpcClient {
             let _ = self.accepted_change.set(command_kind.to_string());
         }
         self.remember_read_items(response.message.as_ref());
-        Ok(response.message)
+        let mut message = response.message;
+        if let Some(reply) = message.as_mut() {
+            unread_fields::strip_kicad11_post_machining_in_reply(reply);
+        }
+        Ok(message)
     }
     /// Check if KiCAD is reachable.
     pub fn ping(&self) -> Result<bool> {
