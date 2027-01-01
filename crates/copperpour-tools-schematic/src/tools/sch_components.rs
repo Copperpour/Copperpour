@@ -104,6 +104,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::tool;
 use crate::tools::ToolDef;
 use crate::tools::reference_hint::component_not_found;
+use crate::tools::sch_row_filter::{include_power_schema, references_schema};
 use serde_json::json;
 
 pub(super) fn component_not_found_error(
@@ -328,12 +329,16 @@ pub fn tools_for_host(has_lcsc_catalog: bool) -> Vec<ToolDef> {
             "List all symbol instances in a schematic with their UUIDs, positions, values, \
              footprints, DNP state, and properties. properties leaves out what is already \
              listed (Reference, Value, Footprint), empty fields, and the library's \
-             Datasheet and Description; verbose: true lists every field.",
+             Datasheet and Description; verbose: true lists every field. 'include_power' \
+             and 'references' narrow the list, together when both are given; a reference \
+             not on the sheet is refused. count is the number of instances listed.",
             json!({
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
-                    "verbose": { "type": "boolean", "description": "List every field in properties, including the ones repeated above and empty ones. Default false." }
+                    "verbose": { "type": "boolean", "description": "List every field in properties, including the ones repeated above and empty ones. Default false." },
+                    "include_power": include_power_schema(),
+                    "references": references_schema()
                 },
                 "required": ["schematic"]
             }),

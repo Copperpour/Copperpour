@@ -289,6 +289,7 @@ A missing schematic returns `file_not_found`, a directory `invalid_argument`, an
 
 #### `list_schematic_components`
 List all symbol instances with UUIDs, positions, values, footprints, `dnp` state, and properties.
+`include_power: false` leaves out power symbols and flags, and `references` lists only the symbols named; `count` is the number listed.
 A missing schematic returns `file_not_found`, a directory `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`.
 
 #### `move_schematic_component`
@@ -866,6 +867,7 @@ A child sheet that KiCad 11 refuses is refused naming the project root.
 #### `export_netlist_summary`
 Return a JSON netlist summary (components, nets, pin counts).
 Lists authored names under `nets` and the primary name at each pin.
+`include_power: false` leaves out power symbols and flags, and `references` lists only the components named; `component_count` is the number listed, while `nets` stays the whole sheet's.
 Does not require `kicad-cli`.
 
 #### `run_erc`
