@@ -10,7 +10,7 @@ const viewerJsPath = process.argv[1];
 const scenario = process.argv[2];
 const source = fs.readFileSync(viewerJsPath, 'utf8');
 
-function createHarness({ width, height, withResizeObserver = true }) {
+function createHarness({ width, height, withResizeObserver = true, board = null }) {
   let viewportW = width;
   let viewportH = height;
 
@@ -27,8 +27,9 @@ function createHarness({ width, height, withResizeObserver = true }) {
     const el = {
       id,
       tagName: tag.toUpperCase(),
-      style: {},
+      style: { setProperty(name, value) { this[name] = value; } },
       dataset: {},
+      children,
       hidden: false,
       value: '',
       textContent: '',
@@ -59,7 +60,9 @@ function createHarness({ width, height, withResizeObserver = true }) {
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       appendChild(child) { children.push(child); return child; },
       replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
+      focus() { document.activeElement = el; },
       querySelector() { return null; },
+      querySelectorAll() { return []; },
       getBoundingClientRect() {
         return { left: 0, top: 0, width: viewportW, height: viewportH };
       },
@@ -75,10 +78,11 @@ function createHarness({ width, height, withResizeObserver = true }) {
   for (const id of [
     'viewer', 'svg-container', 'zoom-display', 'status', 'flash',
     'empty-state', 'sheet-selector', 'filename', 'loading-overlay', 'loading-text',
+    'tabs', 'schematic-tab', 'pcb-tab', 'layers',
   ]) {
     makeElement(id);
   }
-  for (const action of ['zoomIn', 'zoomOut', 'fitToPage', 'manualRefresh', 'toggleTheme', 'openInKicad']) {
+  for (const action of ['zoomIn', 'zoomOut', 'fitToPage', 'manualRefresh', 'toggleTheme', 'openInKicad', 'showSchematic', 'showBoard']) {
     const btn = makeElement('', 'button');
     btn.dataset.action = action;
     actionButtons.push(btn);
@@ -100,6 +104,18 @@ function createHarness({ width, height, withResizeObserver = true }) {
             const vbMatch = html.match(/viewBox="([^"]+)"/);
             const svgEl = makeElement('', 'svg');
             if (vbMatch) svgEl.setAttribute('viewBox', vbMatch[1]);
+            // A board: what is drawn on each layer, of which only the style matters.
+            const layers = [...html.matchAll(/<g data-layer="([^"]+)" data-name="([^"]+)">(.*?)<\/g>\n/gs)].map(([, layer, name, drawn]) => {
+              const el = makeElement('', 'g');
+              Object.assign(el.dataset, { layer, name });
+              el.querySelectorAll = sel => [...drawn.matchAll(/<(\w+) style="([^"]+)"/g)]
+                .filter(([, tag]) => sel === '[style]' || sel === tag + '[style]')
+                .map(([, , style]) => ({ getAttribute: () => style }));
+              return el;
+            });
+            svgEl.querySelector = sel => sel === '[data-layer]' ? layers[0] ?? null : null;
+            svgEl.querySelectorAll = sel => sel === '[data-layer]' ? layers : [];
+            svgEl.getBBox = () => ({ ...boardBox });
             currentDoc = {
               querySelector(sel) { return sel === 'svg' ? svgEl : null; },
             };
@@ -135,15 +151,29 @@ function createHarness({ width, height, withResizeObserver = true }) {
     disconnect() { this.targets.clear(); }
   }
 
+  let onState = null;
   class FakeEventSource {
     constructor() {}
-    addEventListener() {}
+    addEventListener(type, fn) { if (type === 'state') onState = fn; }
     close() {}
   }
 
   const SVG_A3 = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 419.9890 297.0022"></svg>';
+  const boardBox = { x: 100, y: 50, width: 60, height: 40 };
+  const drawnIn = color => `<g style="fill:#000000; stroke:#000000;"/><g style="${color}"/><g style="fill:#FFFFFF; stroke:none;"/>`;
+  const BOARD = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 297 210">' + [
+    ['B.Cu', 'B.Cu', drawnIn('fill:#4D7FC4; stroke:none;')],
+    ['B.Mask', 'B.Mask', drawnIn('fill:#02FFEE; stroke:none;')],
+    ['B.SilkS', 'B.Silkscreen', drawnIn('fill:#000000; stroke:none;')],
+    ['F.Cu', 'Top', drawnIn('fill:none; stroke:#C83434;')],
+    // KiCad styles a polygon's own path.
+    ['F.Mask', 'F.Mask', '<path style="fill:#D864FF; stroke:none;fill-rule:evenodd;"/>'],
+    ['F.SilkS', 'F.Silkscreen', drawnIn('fill:none; stroke:#F2EDA1;')],
+    ['Edge.Cuts', 'Edge.Cuts', drawnIn('fill:none; stroke:#D0D2CD;')],
+  ].map(([layer, name, drawn]) => `<g data-layer="${layer}" data-name="${name}">${drawn}</g>\n`).join('') + '</svg>';
   const statePayload = {
     root_file: '/proj/root.kicad_sch',
+    board_file: board,
     sheets: [
       { name: 'root', file: '/proj/root.kicad_sch', depth: 0 },
       { name: 'child', file: '/proj/child.kicad_sch', depth: 1 },
@@ -151,13 +181,29 @@ function createHarness({ width, height, withResizeObserver = true }) {
     errors: [],
   };
 
-  async function fakeFetch(path) {
+  // After `hold`, the next drawing asked for arrives once the returned function is called.
+  let held = null;
+  function hold() {
+    let release;
+    held = new Promise(resolve => { release = resolve; });
+    return release;
+  }
+  async function drawing(file) {
+    const arrival = held;
+    held = null;
+    await arrival;
+    return file === statePayload.board_file ? BOARD : SVG_A3;
+  }
+
+  async function fakeFetch(path, options) {
     if (path === '/state') {
       return { ok: true, json: async () => statePayload, text: async () => JSON.stringify(statePayload) };
     }
     if (path.startsWith('/sheet?')) {
-      return { ok: true, text: async () => SVG_A3 };
+      const file = new URLSearchParams(path.slice('/sheet?'.length)).get('file');
+      return { ok: true, text: () => drawing(file) };
     }
+    if (path === '/refresh') return { ok: true, json: () => drawing(JSON.parse(options.body).file) };
     throw new Error('Unexpected fetch: ' + path);
   }
 
@@ -214,9 +260,39 @@ function createHarness({ width, height, withResizeObserver = true }) {
     btn.dispatch('click');
   }
 
+  // Every layer toggle as [shown, name, swatch], a group's shown being null when mixed.
+  function layerPanel() {
+    return elements.get('layers').children.flatMap(group => group.children.map(label => {
+      const [box, name] = label.children;
+      return [box.indeterminate ? null : box.checked, name.textContent, label.style['--layer']];
+    }));
+  }
+  function layerBox(name) {
+    const labels = elements.get('layers').children.flatMap(group => group.children);
+    return labels.find(label => label.children[1].textContent === name).children[0];
+  }
+  function toggleLayer(name) {
+    const box = layerBox(name);
+    box.checked = !box.checked;
+    box.dispatch('change');
+  }
+  const frameSource = () => elements.get('svg-container').children[0].srcdoc;
+  const svg = () => elements.get('svg-container').children[0].contentDocument.querySelector('svg');
+
   return {
+    document,
     elements,
     windowObj,
+    statePayload,
+    boardBox,
+    hold,
+    layerPanel,
+    layerBox,
+    toggleLayer,
+    svg,
+    frameSource,
+    drawnLayers: () => svg().querySelectorAll('[data-layer]').filter(l => l.style.display !== 'none').map(l => l.dataset.layer),
+    sendState: () => onState({ data: JSON.stringify(statePayload) }),
     flush,
     resize,
     clickAction,
@@ -318,6 +394,121 @@ function expectedTransform(viewW, viewH) {
     assert.strictEqual(h.zoomText(), expectedZoom(25, 25));
     h.resize(1200, 800);
     assert.strictEqual(h.zoomText(), expectedZoom(1200, 800));
+  } else if (scenario === 'pcb_tab_and_layer_toggles') {
+    const h = createHarness({ width: 1000, height: 700, board: '/proj/root.kicad_pcb' });
+    await h.flush();
+    const el = id => h.elements.get(id);
+    assert.strictEqual(el('tabs').hidden, false, 'a board must offer the tabs');
+    assert.strictEqual(el('layers').hidden, true, 'a sheet has no layers');
+    h.clickAction('showBoard');
+    await h.flush();
+    assert.strictEqual(el('pcb-tab').getAttribute('aria-pressed'), 'true');
+    assert.strictEqual(el('filename').textContent, 'root.kicad_pcb');
+    assert.strictEqual(el('sheet-selector').hidden, true);
+    assert.strictEqual(el('layers').hidden, false);
+    assert.strictEqual(h.svg().style.filter, 'none', 'a board keeps its layer colors');
+    assert(h.frameSource().includes('[style^="fill:#FFFFFF"],[style^="fill:#000000"]){fill:#001023!important}'), 'holes show the canvas');
+    assert.deepStrictEqual(h.layerPanel(), [
+      [true, 'Copper', undefined], [true, 'Top', '#C83434'], [true, 'B.Cu', '#4D7FC4'],
+      [true, 'Silkscreen', undefined], [true, 'F.Silkscreen', '#F2EDA1'], [true, 'B.Silkscreen', undefined],
+      [false, 'Mask', undefined], [false, 'F.Mask', '#D864FF'], [false, 'B.Mask', '#02FFEE'],
+      [true, 'Edge.Cuts', '#D0D2CD'],
+    ]);
+    assert.deepStrictEqual(h.drawnLayers(), ['B.Cu', 'B.SilkS', 'F.Cu', 'F.SilkS', 'Edge.Cuts']);
+
+    h.toggleLayer('Copper');
+    h.toggleLayer('Silkscreen');
+    h.toggleLayer('Top');
+    assert.deepStrictEqual(h.drawnLayers(), ['F.Cu', 'Edge.Cuts']);
+    assert.strictEqual(h.layerPanel()[0][0], null, 'a partly shown group must be mixed');
+    h.layerBox('Top').focus();
+    await h.sendState();
+    await h.flush();
+    assert.deepStrictEqual(h.drawnLayers(), ['F.Cu', 'Edge.Cuts'], 'a refresh must keep hidden layers');
+    assert.strictEqual(h.document.activeElement, h.layerBox('Top'), 'a refresh must keep the focus');
+
+    h.clickAction('showSchematic');
+    await h.flush();
+    assert.strictEqual(el('layers').hidden, true);
+    assert.strictEqual(el('sheet-selector').hidden, false);
+    assert.strictEqual(el('filename').textContent, 'root.kicad_sch');
+  } else if (scenario === 'schematic_tab_returns_to_its_sheet') {
+    const h = createHarness({ width: 1000, height: 700, board: '/proj/root.kicad_pcb' });
+    await h.flush();
+    const sel = h.elements.get('sheet-selector');
+    sel.value = '/proj/child.kicad_sch';
+    sel.dispatch('change');
+    await h.flush();
+    h.clickAction('showBoard');
+    await h.flush();
+    h.clickAction('showSchematic');
+    await h.flush();
+    assert.strictEqual(sel.value, '/proj/child.kicad_sch');
+  } else if (scenario === 'board_is_framed_and_kept_in_place') {
+    const h = createHarness({ width: 1000, height: 700, board: '/proj/root.kicad_pcb' });
+    await h.flush();
+    h.clickAction('showBoard');
+    await h.flush();
+    assert.strictEqual(h.svg().getAttribute('viewBox'), '99 49 62 42', 'the drawn part, not the page');
+    for (let i = 0; i < 60; i++) h.clickAction('zoomIn');
+    assert.strictEqual(h.zoomText(), '20000%');
+    const at = () => Number(h.transform().match(/translate\((.+?)px/)[1]) - Number(h.svg().getAttribute('viewBox').split(' ')[0]) * 200;
+    const before = at();
+    Object.assign(h.boardBox, { x: 20, width: 140 });
+    await h.sendState();
+    await h.flush();
+    assert.strictEqual(h.svg().getAttribute('viewBox'), '19 49 142 42');
+    assert(Math.abs(at() - before) < 1e-6, 'a board that grows must stay where the user zoomed');
+  } else if (scenario === 'late_drawing_keeps_the_open_tab') {
+    const h = createHarness({ width: 1000, height: 700, board: '/proj/root.kicad_pcb' });
+    await h.flush();
+    let arrive = h.hold();
+    h.sendState();
+    await h.flush();
+    h.clickAction('showBoard');
+    await h.flush();
+    arrive();
+    await h.flush();
+    assert.strictEqual(h.drawnLayers().length, 5, 'a late sheet must not replace the board');
+
+    arrive = h.hold();
+    h.clickAction('manualRefresh');
+    await h.flush();
+    h.clickAction('showSchematic');
+    await h.flush();
+    arrive();
+    await h.flush();
+    assert.strictEqual(h.drawnLayers().length, 0, 'a late board must not replace the sheet');
+
+    arrive = h.hold();
+    h.clickAction('showBoard');
+    await h.flush();
+    h.clickAction('showSchematic');
+    await h.flush();
+    arrive();
+    await h.flush();
+    assert.strictEqual(h.drawnLayers().length, 0, 'the last choice must win, not the last arrival');
+  } else if (scenario === 'tabs_follow_the_board') {
+    const h = createHarness({ width: 1000, height: 700 });
+    // The stream can report before the page has opened its root.
+    await h.sendState();
+    await h.flush();
+    assert.strictEqual(h.elements.get('filename').textContent, 'root.kicad_sch');
+    assert.strictEqual(h.elements.get('tabs').hidden, true, 'no board, no tabs');
+    h.statePayload.board_file = '/proj/root.kicad_pcb';
+    await h.sendState();
+    await h.flush();
+    assert.strictEqual(h.elements.get('tabs').hidden, false);
+    h.clickAction('showBoard');
+    await h.flush();
+    h.clickAction('zoomIn');
+    h.statePayload.board_file = null;
+    await h.sendState();
+    await h.flush();
+    assert.strictEqual(h.elements.get('tabs').hidden, true);
+    assert.strictEqual(h.elements.get('layers').hidden, true);
+    assert.strictEqual(h.elements.get('filename').textContent, 'root.kicad_sch');
+    assert.strictEqual(h.zoomText(), expectedZoom(1000, 700), 'the sheet must be fitted again');
   } else {
     throw new Error('Unknown scenario: ' + scenario);
   }
@@ -387,6 +578,31 @@ fn viewer_fit_button_and_zero_key_reenable_auto_fit() {
 #[test]
 fn viewer_sheet_switch_reenables_auto_fit() {
     run_viewer_scenario("sheet_switch_reenables_auto_fit");
+}
+
+#[test]
+fn viewer_pcb_tab_shows_the_board_and_toggles_its_layers() {
+    run_viewer_scenario("pcb_tab_and_layer_toggles");
+}
+
+#[test]
+fn viewer_schematic_tab_returns_to_the_sheet_it_left() {
+    run_viewer_scenario("schematic_tab_returns_to_its_sheet");
+}
+
+#[test]
+fn viewer_frames_the_board_and_keeps_the_zoomed_place_over_a_refresh() {
+    run_viewer_scenario("board_is_framed_and_kept_in_place");
+}
+
+#[test]
+fn viewer_late_drawing_does_not_replace_the_open_tab() {
+    run_viewer_scenario("late_drawing_keeps_the_open_tab");
+}
+
+#[test]
+fn viewer_tabs_follow_the_board_as_it_comes_and_goes() {
+    run_viewer_scenario("tabs_follow_the_board");
 }
 
 #[test]

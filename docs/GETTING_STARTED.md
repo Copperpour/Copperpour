@@ -23,7 +23,8 @@ viewer (next step) to follow along instead.
 
 The viewer (`open_schematic_viewer`) re-renders every time the schematic changes,
 including hierarchical sub-sheets. Pan with click-drag, zoom with the wheel, `0` to
-fit, `R` to refresh. Keep it beside your AI client while you work.
+fit, `R` to refresh. Keep it beside your AI client while you work. Once the project has
+a saved board, a **PCB** tab shows it, with its layers to show or hide.
 
 ### 3. Draw the schematic
 

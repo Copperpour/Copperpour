@@ -683,9 +683,11 @@ Keep the server running while clients use it.
 
 The browser viewer launched by
 `open_schematic_viewer` is embedded in the MCP server. It watches saved schematic
-files and renders private snapshots through `kicad-cli`; its context-owned
-loopback service needs no GUI runtime in the server. The tool returns a credential
-URL even when the OS browser opener fails or `open_browser: false` is passed.
+files and the project's saved board and renders private snapshots through `kicad-cli`;
+its context-owned loopback service needs no GUI runtime in the server. The tool returns
+a credential URL even when the OS browser opener fails or `open_browser: false` is
+passed.
+The response names the files shown and carries no board data, so it has no `sources`.
 The browser frontend is embedded in `copperpour-viewer`; the standalone Tauri
 application and separate viewer packaging have been retired. See the
 [retirement migration](api-migrations/archive/v0.17.0.md#standalone-tauri-schematic-viewer-retired-minor-release).

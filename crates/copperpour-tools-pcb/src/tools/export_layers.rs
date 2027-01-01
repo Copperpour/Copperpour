@@ -10,7 +10,7 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::invalid_arg;
 use copperpour_sexp::layers::{
-    self, Layer, default_layers, is_canonical_name, is_copper_name, kicad_id,
+    Layer, default_layers, is_canonical_name, is_copper_name, shown_names, table_canonical_names,
 };
 use std::collections::HashMap;
 
@@ -24,8 +24,8 @@ pub(super) fn skipped_layers_refusal(
     requested: &[String],
     table: &[Layer],
 ) -> Option<CallToolResult> {
-    let canonical = canonical_names(table);
-    let displayed = displayed_names(table, &canonical);
+    let canonical = table_canonical_names(table);
+    let displayed = displayed_names(table);
     let on_board = canonical
         .iter()
         .map(String::as_str)
@@ -76,69 +76,14 @@ pub(super) fn skipped_layers_refusal(
     ))
 }
 
-/// The canonical name of each layer in `table`. Before KiCad 6 a renamed
-/// copper layer has only its new name there, and KiCad goes by the position
-/// (`PCB_IO_KICAD_SEXPR_PARSER::parseLayers`): `F.Cu` first, `B.Cu` last.
-fn canonical_names(table: &[Layer]) -> Vec<String> {
-    let copper = table
-        .iter()
-        .take_while(|layer| {
-            // `LAYER::ParseType`; any other type is not copper.
-            matches!(
-                layer.kind.as_str(),
-                "signal" | "power" | "mixed" | "jumper" | "auxiliary" | "front" | "back"
-            )
-        })
-        .count();
-    table
-        .iter()
-        .enumerate()
-        .map(|(index, layer)| match index {
-            _ if index >= copper => layer.name.clone(),
-            0 => "F.Cu".to_owned(),
-            _ if index + 1 == copper => "B.Cu".to_owned(),
-            _ if is_canonical_name(&layer.name) => layer.name.clone(),
-            _ => format!("In{index}.Cu"),
-        })
-        .collect()
-}
-
 /// The canonical name of the layer KiCad finds under each displayed name, which
-/// `convertLayerArg` looks up first (`layerUserMasks`). That is the board's own
-/// name for a layer it has, else the one KiCad shows (`BOARD::GetLayerName`).
+/// `convertLayerArg` looks up first (`layerUserMasks`).
 /// When two layers display the same name, the one with the higher id wins: a
 /// two-layer board whose `F.Cu` is named `In1.Cu` has no layer `In1.Cu`.
-fn displayed_names(table: &[Layer], canonical: &[String]) -> HashMap<String, String> {
-    let shown = default_layers()
+fn displayed_names(table: &[Layer]) -> HashMap<String, String> {
+    shown_names(table)
         .into_iter()
-        .filter_map(|layer| Some((layer.name, layer.user_name?)))
-        .collect::<HashMap<_, _>>();
-    let own = table
-        .iter()
-        .zip(canonical)
-        .filter_map(|(layer, canonical)| {
-            // Before KiCad 6 the table has the new name in place of the canonical one.
-            let renamed = (layer.name != *canonical).then_some(&layer.name);
-            let name = renamed.or(layer.user_name.as_ref())?;
-            (!name.is_empty()).then_some((canonical, name))
-        })
-        .collect::<HashMap<_, _>>();
-    // Boards from KiCad 3 can have translated names, which are kept as they are.
-    let translated = canonical.iter().filter(|name| !is_canonical_name(name));
-    let mut layers = layers::canonical_names()
-        .chain(translated.cloned())
-        .collect::<Vec<_>>();
-    layers.sort_by_key(|name| kicad_id(name));
-    layers
-        .into_iter()
-        .map(|name| {
-            let displayed = own
-                .get(&name)
-                .copied()
-                .or(shown.get(&name))
-                .unwrap_or(&name);
-            (displayed.clone(), name)
-        })
+        .map(|(name, shown)| (shown, name))
         .collect()
 }
 

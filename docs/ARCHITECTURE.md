@@ -102,13 +102,13 @@ Policy for when to use IPC belongs in the calling tool handler.
 
 ### Shared viewer engine
 
-`crates/copperpour-viewer` owns sheet discovery, snapshot SVG rendering,
-incremental cache selection and event-batching helpers. It is a workspace
-member with no Tauri or GUI dependency. Its `browser` module adds a root-bound
+`crates/copperpour-viewer` owns sheet discovery, snapshot SVG rendering of sheets and of
+a board's layers, incremental cache selection and event-batching helpers. It is a
+workspace member with no Tauri or GUI dependency. Its `browser` module adds a root-bound
 loopback HTTP/SSE service with owned watcher/render tasks. Browser frontend assets
 are embedded from `crates/copperpour-viewer/frontend`.
 The MCP launch tool uses the browser service. A `ToolContext` registry serializes
-starts and reuses an instance per canonical root; dropping the context signals
+starts and reuses an instance per canonical root and board; dropping the context signals
 shutdown of its viewers. Browser-launch status describes the OS opener separately
 from successful service startup.
 

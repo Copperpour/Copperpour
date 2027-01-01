@@ -1,4 +1,4 @@
-//! Session ownership and OS browser launch for the schematic viewer.
+//! Session ownership and OS browser launch for the browser viewer.
 use copperpour_viewer::browser::BrowserViewer;
 use std::{
     collections::HashMap,
@@ -7,8 +7,11 @@ use std::{
     time::Duration,
 };
 
+/// The root schematic, and the board shown with it when that is not the root's own.
+type Viewed = (PathBuf, Option<PathBuf>);
+
 #[derive(Default)]
-pub(super) struct ViewerRegistry(tokio::sync::Mutex<HashMap<PathBuf, BrowserViewer>>);
+pub(super) struct ViewerRegistry(tokio::sync::Mutex<HashMap<Viewed, BrowserViewer>>);
 
 impl ViewerRegistry {
     /// `cli` and `kicad_binary` are the configured values; Open in KiCAD runs
@@ -16,25 +19,28 @@ impl ViewerRegistry {
     pub async fn open(
         &self,
         root: &Path,
+        board: Option<&Path>,
         cli: &str,
         kicad_binary: &str,
     ) -> Result<(String, bool), String> {
         // Serialize starts as well as lookups: concurrent calls must not create
-        // two instances for one root. Cancelled startup is owned by BrowserViewer.
+        // two instances for one root and board. Cancelled startup is owned by BrowserViewer.
         let mut viewers = self.0.lock().await;
-        if let Some(viewer) = viewers.get(root).filter(|viewer| viewer.is_running()) {
+        let viewed = (root.to_owned(), board.map(Path::to_owned));
+        if let Some(viewer) = viewers.get(&viewed).filter(|viewer| viewer.is_running()) {
             return Ok((viewer.url.clone(), true));
         }
-        if let Some(viewer) = viewers.remove(root) {
+        if let Some(viewer) = viewers.remove(&viewed) {
             viewer.shutdown().await;
         }
         // From the configured CLI, not the resolved one below, as `launch_kicad_ui` resolves it.
         let kicad = crate::kicad_install::gui_or_default(kicad_binary, cli);
         let cli = viewer_cli(cli);
         let viewer =
-            BrowserViewer::start_with_kicad(root, &cli, kicad, Duration::from_secs(30)).await?;
+            BrowserViewer::start_with_kicad(root, board, &cli, kicad, Duration::from_secs(30))
+                .await?;
         let url = viewer.url.clone();
-        viewers.insert(root.to_owned(), viewer);
+        viewers.insert(viewed, viewer);
         Ok((url, false))
     }
 }
@@ -266,6 +272,65 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         .expect("context drop closes listener");
     }
     #[tokio::test]
+    async fn browser_mcp_shows_the_board_passed_or_the_one_beside_the_root() {
+        let (dir, root, cli) = fixture();
+        let handler = handler(cli).await;
+        let open = async |board: Option<&Path>| {
+            let mut args = json!({"schematic":root,"open_browser":false});
+            if let Some(board) = board {
+                args["board"] = json!(board);
+            }
+            body(&call(&handler, args).await)
+        };
+        let save = |name: &str| {
+            let fixture = "../copperpour-sexp/tests/fixtures/ecc83-pp.kicad_pcb";
+            let board = dir.path().join(name);
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+            std::fs::copy(fixture, &board).unwrap();
+            board.canonicalize().unwrap()
+        };
+        let first = open(None).await;
+        assert_eq!(first["board"], Value::Null);
+        let own = save("root.kicad_pcb");
+        for board in [None, Some(own.as_path())] {
+            let again = open(board).await;
+            assert_eq!(
+                (&again["board"], &again["reused"]),
+                (&json!(own), &json!(true))
+            );
+            assert_eq!(again["url"], first["url"]);
+        }
+        let panel = save("panel.kicad_pcb");
+        let other = open(Some(&panel)).await;
+        assert_eq!(
+            (&other["board"], &other["reused"]),
+            (&json!(panel), &json!(false))
+        );
+        assert_ne!(other["url"], first["url"]);
+        let shown = state(other["url"].as_str().unwrap()).await;
+        assert!(shown.contains(panel.to_str().unwrap()), "{shown}");
+    }
+    #[tokio::test]
+    async fn browser_mcp_refuses_a_board_it_cannot_show() {
+        let (dir, root, cli) = fixture();
+        let handler = handler(cli).await;
+        let missing = dir.path().join("missing.kicad_pcb");
+        let folder = dir.path().join("folder.kicad_pcb");
+        std::fs::create_dir(&folder).unwrap();
+        for (board, kind) in [
+            (&missing, "file_not_found"),
+            (&folder, "invalid_argument"),
+            (&root, "invalid_argument"),
+        ] {
+            let args = json!({"schematic":root,"board":board,"open_browser":false});
+            let response = call(&handler, args).await;
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            let error = response["result"]["content"][0]["text"].as_str().unwrap();
+            let error: Value = serde_json::from_str(error).unwrap();
+            assert_eq!(error["error"]["kind"], kind, "{error}");
+        }
+    }
+    #[tokio::test]
     async fn browser_mcp_refuses_bad_options_missing_files_and_render_failure() {
         let (_dir, root, _cli) = fixture();
         let handler = handler("/nonexistent/kicad-cli".into()).await;
@@ -289,13 +354,13 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         let registry = ViewerRegistry::default();
         assert!(
             registry
-                .open(&root, "/nonexistent/kicad-cli", "kicad")
+                .open(&root, None, "/nonexistent/kicad-cli", "kicad")
                 .await
                 .is_err()
         );
-        let (url, reused) = registry.open(&root, &cli, "").await.unwrap();
+        let (url, reused) = registry.open(&root, None, &cli, "").await.unwrap();
         assert!(!reused);
-        let (other_url, reused) = registry.open(&other_root, &cli, "").await.unwrap();
+        let (other_url, reused) = registry.open(&other_root, None, &cli, "").await.unwrap();
         assert!(!reused);
         assert_ne!(url, other_url);
     }
@@ -303,11 +368,11 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
     async fn browser_registry_replaces_stopped_service_that_remains_in_map() {
         let (_dir, root, cli) = fixture();
         let registry = ViewerRegistry::default();
-        let (url, reused) = registry.open(&root, &cli, "").await.unwrap();
+        let (url, reused) = registry.open(&root, None, &cli, "").await.unwrap();
         assert!(!reused);
         {
             let viewers = registry.0.lock().await;
-            let viewer = viewers.get(&root).unwrap();
+            let viewer = viewers.get(&(root.clone(), None)).unwrap();
             viewer.request_shutdown();
             assert!(!viewer.is_running());
         }
@@ -324,8 +389,8 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         })
         .await
         .expect("stopped service releases its listener while still registered");
-        assert!(registry.0.lock().await.contains_key(&root));
-        let (new_url, reused) = registry.open(&root, &cli, "").await.unwrap();
+        assert!(registry.0.lock().await.contains_key(&(root.clone(), None)));
+        let (new_url, reused) = registry.open(&root, None, &cli, "").await.unwrap();
         assert!(!reused);
         assert_ne!(url, new_url);
         assert!(state(&new_url).await.starts_with("HTTP/1.1 200"));

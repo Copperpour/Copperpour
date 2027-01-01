@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Schematic Viewer</title>
 <style>
-  :root {
+  /* The PCB layers keep the dark colors beside the board's dark canvas: a pale
+     silkscreen could not be told from a light panel. */
+  :root, #layers {
     --bg: #1a1a2e;
     --toolbar-bg: #16213e;
     --toolbar-border: #0f3460;
@@ -39,12 +41,13 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     overflow: hidden;
     height: 100vh;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
   }
 
   /* Toolbar */
   .toolbar {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -52,7 +55,6 @@
     background: var(--toolbar-bg);
     border-bottom: 1px solid var(--toolbar-border);
     z-index: 10;
-    flex-shrink: 0;
   }
   .toolbar button {
     background: var(--btn-bg);
@@ -95,9 +97,74 @@
   }
   .toolbar select#sheet-selector[hidden] { display: none; }
 
+  /* Schematic and PCB tabs: one control, split in two */
+  .tabs {
+    display: flex;
+    border: 1px solid var(--btn-border);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .tabs[hidden] { display: none; }
+  .tabs button {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    color: var(--text-dim);
+  }
+  .tabs button:hover { color: var(--text); }
+  .tabs button[aria-pressed="true"] {
+    background: var(--btn-hover);
+    color: var(--text);
+  }
+  .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+  /* PCB layers, docked beside the board. A layer's checkbox is its swatch:
+     filled with the color KiCad plots the layer in, or only outlined. */
+  #layers {
+    width: 156px;
+    padding: 10px 8px;
+    overflow-y: auto;
+    background: var(--toolbar-bg);
+    border-left: 1px solid var(--toolbar-border);
+    color: var(--text);
+    font-size: 13px;
+  }
+  #layers fieldset { border: 0; }
+  #layers fieldset + fieldset { margin-top: 10px; }
+  #layers label {
+    --layer: var(--text-dim);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  #layers label:hover { background: var(--btn-bg); }
+  #layers .group {
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  #layers .empty { color: var(--text-dim); }
+  #layers input {
+    appearance: none;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--layer);
+    border-radius: 3px;
+    cursor: inherit;
+  }
+  #layers input:checked { background: var(--layer); }
+  #layers input:indeterminate { background: linear-gradient(135deg, var(--layer) 50%, transparent 50%); }
+  #layers input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
   /* SVG Container */
   #viewer {
-    flex: 1;
     overflow: hidden;
     position: relative;
     cursor: grab;
@@ -168,6 +235,10 @@
 
 <div class="toolbar">
   <span class="filename" id="filename">No file loaded</span>
+  <div class="tabs" id="tabs" role="group" aria-label="View" hidden>
+    <button id="schematic-tab" aria-pressed="true" data-action="showSchematic">Schematic</button>
+    <button id="pcb-tab" aria-pressed="false" data-action="showBoard">PCB</button>
+  </div>
   <select id="sheet-selector" hidden></select>
   <!-- Status sits on the left of the flexible spacer: its text changes
        constantly (Live / Rendering / errors), and when it lived at the far
@@ -201,6 +272,8 @@
     <h2 id="loading-text">Rendering…</h2>
   </div>
 </div>
+
+<div id="layers" role="group" aria-label="PCB layers" hidden></div>
 
 <div class="flash" id="flash">Updated</div>
 

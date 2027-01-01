@@ -13,7 +13,7 @@
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::{
-    ContextInternals, ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_str,
+    ContextInternals, ToolContext, ToolDef, get_path, invalid_arg, opt_str, opt_string, require_str,
 };
 use copperpour_sexp::{
     FileTransition, SexpError, TransactionConflictKind, TransactionFailure,
@@ -176,9 +176,10 @@ pub fn tools() -> Vec<ToolDef> {
         super::downgrade::tool(),
         tool!(
             "open_schematic_viewer",
-            "Open a live browser schematic viewer for saved files. Returns an authenticated loopback URL; \
+            "Open a live browser viewer for a project's saved files: its schematic sheets and, on a \
+             PCB tab, its board with layer toggles. Returns an authenticated loopback URL; \
              auto-refreshes on saved changes. Pass the root schematic for hierarchical designs. \
-             Reuses the server context's viewer for the same root. Set open_browser=false for headless use. \
+             Reuses the server context's viewer for the same root and board. Set open_browser=false for headless use. \
              The service stops on stdio disconnect or HTTP server shutdown; keep the returned URL private. \
              A startup failure returns plan_blocked with its diagnostic.",
             json!({
@@ -187,6 +188,10 @@ pub fn tools() -> Vec<ToolDef> {
                     "schematic": {
                         "type": "string",
                         "description": "Path to the root .kicad_sch file to view"
+                    },
+                    "board": {
+                        "type": "string",
+                        "description": "Path to the .kicad_pcb file to show (default: the one beside the schematic with its name, once it exists)"
                     },
                     "open_browser": {
                         "type": "boolean",
@@ -197,7 +202,8 @@ pub fn tools() -> Vec<ToolDef> {
                 "required": ["schematic"]
             }),
             |args, ctx| async move { handle_open_viewer(args, ctx).await }
-        ),
+        )
+        .with_board_access(crate::tools::BoardAccess::CliSaved),
     ]
 }
 
@@ -868,24 +874,33 @@ async fn handle_open_viewer(
         Some(serde_json::Value::Bool(value)) => *value,
         Some(_) => return Ok(invalid_arg("open_browser", "must be a boolean")),
     };
-    let root = match sch_path.canonicalize() {
+    let board_path = match opt_string(args, "board") {
+        Ok(path) => path.map(PathBuf::from),
+        Err(refusal) => return Ok(refusal),
+    };
+    let root = match viewer_file("schematic", &sch_path) {
         Ok(root) => root,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&sch_path),
-                format!("Viewer schematic not found: {}", sch_path.display()),
-            ));
+        Err(refusal) => return Ok(refusal),
+    };
+    let own_board = root.with_extension("kicad_pcb");
+    let board = match board_path.map(|path| viewer_file("board", &path)) {
+        None => None,
+        Some(Ok(board))
+            if !board.is_file() || board.extension().is_none_or(|ext| ext != "kicad_pcb") =>
+        {
+            return Ok(invalid_arg("board", "must be a .kicad_pcb file"));
         }
-        Err(error) => {
-            return Ok(viewer_plan_blocked(format!(
-                "Resolve viewer schematic '{}': {error}",
-                sch_path.display()
-            )));
-        }
+        Some(Ok(board)) => Some(board).filter(|board| *board != own_board),
+        Some(Err(refusal)) => return Ok(refusal),
     };
     let (url, reused) = match ctx
         .get_or_init_extension::<super::viewer::ViewerRegistry>()
-        .open(&root, &ctx.config.kicad_cli, &ctx.config.kicad_binary)
+        .open(
+            &root,
+            board.as_deref(),
+            &ctx.config.kicad_cli,
+            &ctx.config.kicad_binary,
+        )
         .await
     {
         Ok(viewer) => viewer,
@@ -905,6 +920,7 @@ async fn handle_open_viewer(
         "launched": true,
         "viewer": "browser",
         "schematic": root,
+        "board": Some(board.unwrap_or(own_board)).filter(|board| board.is_file()),
         "url": url,
         "reused": reused,
         "browser_launch_requested": open_browser,
@@ -912,6 +928,23 @@ async fn handle_open_viewer(
         "browser_launch_error": browser.error,
         "note": "Browser viewer service is running for saved files until stdio disconnect or HTTP server shutdown. Browser launch status describes the OS opener, not proof of a visible browser. Open the returned URL manually if needed; keep its credential private."
     })))
+}
+
+/// The canonical path of the `document` to view.
+fn viewer_file(document: &str, path: &Path) -> Result<PathBuf, CallToolResult> {
+    path.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(path),
+                format!("Viewer {document} not found: {}", path.display()),
+            )
+        } else {
+            viewer_plan_blocked(format!(
+                "Resolve viewer {document} '{}': {error}",
+                path.display()
+            ))
+        }
+    })
 }
 
 fn viewer_plan_blocked(reason: String) -> CallToolResult {

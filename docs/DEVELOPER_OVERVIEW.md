@@ -60,8 +60,8 @@ decision and its safety gates are described in
    KiCad validation, documentation, and packaging.
 
 The MCP browser viewer registry lives on `ToolContext` and reuses services by canonical
-root schematic. `open_schematic_viewer` returns a private URL plus separate OS-opener
-status; `open_browser: false` supports headless use. See the
+root schematic and board. `open_schematic_viewer` returns a private URL plus separate
+OS-opener status; `open_browser: false` supports headless use. See the
 [viewer README](../crates/copperpour-viewer/README.md).
 
 Server guidance lives in `copperpour-core::guidance`: short `initialize` rules and

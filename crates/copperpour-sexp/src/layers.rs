@@ -16,7 +16,7 @@
 //! ```
 
 use crate::parser::SexpNode;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// One entry of the board stackup.
 #[derive(Debug, Clone, PartialEq)]
@@ -268,6 +268,72 @@ pub fn canonical_names() -> impl Iterator<Item = String> {
         .map(|name| name.to_string())
         .chain((1..=MAX_INNER_COPPER).map(|n| format!("In{n}.Cu")))
         .chain((1..=MAX_USER).map(|n| format!("User.{n}")))
+}
+
+/// The canonical name of each layer in `table`. Before KiCad 6 a renamed
+/// copper layer has only its new name there, and KiCad goes by the position
+/// (`PCB_IO_KICAD_SEXPR_PARSER::parseLayers`): `F.Cu` first, `B.Cu` last.
+pub fn table_canonical_names(table: &[Layer]) -> Vec<String> {
+    let copper = table
+        .iter()
+        .take_while(|layer| {
+            // `LAYER::ParseType`; any other type is not copper.
+            matches!(
+                layer.kind.as_str(),
+                "signal" | "power" | "mixed" | "jumper" | "auxiliary" | "front" | "back"
+            )
+        })
+        .count();
+    table
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| match index {
+            _ if index >= copper => layer.name.clone(),
+            0 => "F.Cu".to_owned(),
+            _ if index + 1 == copper => "B.Cu".to_owned(),
+            _ if is_canonical_name(&layer.name) => layer.name.clone(),
+            _ => format!("In{index}.Cu"),
+        })
+        .collect()
+}
+
+/// The name KiCad shows for each layer a board with this layer `table` can have,
+/// as `(canonical, shown)` in [`kicad_id`] order. That is the board's own name for
+/// a layer it has, else the one KiCad gives it (`BOARD::GetLayerName`).
+pub fn shown_names(table: &[Layer]) -> Vec<(String, String)> {
+    let canonical = table_canonical_names(table);
+    let standard = default_layers()
+        .into_iter()
+        .filter_map(|layer| Some((layer.name, layer.user_name?)))
+        .collect::<HashMap<_, _>>();
+    let own = table
+        .iter()
+        .zip(&canonical)
+        .filter_map(|(layer, canonical)| {
+            // Before KiCad 6 the table has the new name in place of the canonical one.
+            let renamed = (layer.name != *canonical).then_some(&layer.name);
+            let name = renamed.or(layer.user_name.as_ref())?;
+            (!name.is_empty()).then_some((canonical, name))
+        })
+        .collect::<HashMap<_, _>>();
+    // Boards from KiCad 3 can have translated names, which are kept as they are.
+    let translated = canonical.iter().filter(|name| !is_canonical_name(name));
+    let mut layers = canonical_names()
+        .chain(translated.cloned())
+        .collect::<Vec<_>>();
+    layers.sort_by_key(|name| kicad_id(name));
+    layers
+        .into_iter()
+        .map(|name| {
+            let shown = own
+                .get(&name)
+                .copied()
+                .or(standard.get(&name))
+                .unwrap_or(&name)
+                .clone();
+            (name, shown)
+        })
+        .collect()
 }
 
 /// The copper stack a footprint flips through: `F.Cu`, `In1.Cu`..`In<N-2>.Cu`

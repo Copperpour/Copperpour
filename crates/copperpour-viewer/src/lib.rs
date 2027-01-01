@@ -1,9 +1,10 @@
 //! GUI-independent schematic discovery, snapshot rendering and change batching.
 //!
-//! Used by the context-owned browser schematic viewer (#242).
+//! Used by the context-owned browser viewer (#242), which shows a PCB too.
 //! Existing snapshot fallback and partial-render behavior is preserved here;
 //! this extraction does not establish the browser service's security boundary.
 
+mod board;
 pub mod browser;
 pub mod launch;
 
@@ -261,6 +262,12 @@ pub fn snapshot_tree(
         // fully isolated.
         map.insert(e.file.clone(), copied.unwrap_or_else(|| live.to_path_buf()));
     }
+    snapshot_project(root, snap_dir)?;
+    Ok(map)
+}
+
+/// Copy the `.kicad_pro` beside `document`, if any, into `snap_dir`.
+fn snapshot_project(document: &Path, snap_dir: &Path) -> Result<(), String> {
     // Text variables and title-block settings live in the project file;
     // copy it alongside the root sheet so rendered frames stay faithful.
     // A failed copy is an error, not a best-effort skip: a write that stops
@@ -268,7 +275,7 @@ pub fn snapshot_tree(
     // a mere existence check would accept, and kicad-cli would render from
     // truncated settings. Report the copy error so callers can refuse the
     // render instead, and remove any partial destination first.
-    let pro = root.with_extension("kicad_pro");
+    let pro = document.with_extension("kicad_pro");
     if pro.exists()
         && let Some(name) = pro.file_name()
     {
@@ -284,7 +291,7 @@ pub fn snapshot_tree(
             ));
         }
     }
-    Ok(map)
+    Ok(())
 }
 
 /// Render `schematic` to SVG via kicad-cli, writing into `output_dir` (which

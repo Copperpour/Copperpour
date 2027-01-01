@@ -161,7 +161,7 @@ Same-version development rebuilds require `allow_same_version=true`; downgrades 
 ## Project
 
 ### `project` · 7 tools
-**Purpose:** Create, import, open, save, rename, snapshot KiCAD projects, copy a design for an older KiCad, and launch the live schematic viewer.
+**Purpose:** Create, import, open, save, rename, snapshot KiCAD projects, copy a design for an older KiCad, and launch the live viewer of its schematic and board.
 **Source:** [`crates/copperpour-tools-design/src/tools/project.rs`](crates/copperpour-tools-design/src/tools/project.rs)
 
 #### `create_project`
@@ -209,7 +209,8 @@ The dry run (default) makes the whole conversion, keeps no copy, and lists in `c
 Returns `unsupported_capability` on KiCad 10 and `plan_blocked` for a design KiCad cannot convert.
 
 #### `open_schematic_viewer`
-Open a context-owned browser viewer for saved schematics; returns a private loopback URL.
+Open a context-owned browser viewer for saved schematics and the project's board; returns a private loopback URL.
+The board, on a PCB tab with layer toggles, is the `.kicad_pcb` beside the schematic with its name, or `board`.
 Set `open_browser: false` for headless use.
 Startup failures return `plan_blocked`.
 
