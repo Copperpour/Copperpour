@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Copperpour: AI-assisted PCB design for KiCad 10 and 11</title>
 <meta name="description" content="Copperpour is an open-source KiCad 10 and 11 plugin and MCP server that lets Claude and other AI assistants design schematics and PCBs.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f4f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18181b" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/png" href="icon.png">
 <link rel="canonical" href="https://copperpour.org/">
 <meta property="og:type" content="website">
@@ -15,386 +18,765 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Copperpour: AI-assisted PCB design for KiCad 10 and 11">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/barlow-semi-condensed-500.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add('js')</script>
 <style>
+  /*! Barlow and Sometype Mono are under the SIL OFL 1.1; see fonts/OFL-*.txt. */
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 500; font-display: swap; src: url(fonts/barlow-semi-condensed-500.woff2) format("woff2"); }
+  @font-face { font-family: Barlow; font-weight: 400; font-display: swap; src: url(fonts/barlow-400.woff2) format("woff2"); }
+  @font-face { font-family: Barlow; font-weight: 600; font-display: swap; src: url(fonts/barlow-600.woff2) format("woff2"); }
+  @font-face { font-family: "Sometype Mono"; font-weight: 400; font-display: swap; src: url(fonts/sometype-mono-400.woff2) format("woff2"); }
+
   :root {
-    --bg: #0f1620;
-    --bg-raised: #17212d;
-    --line: #26323f;
-    --text: #e6e9ee;
-    --muted: #9aa5b1;
-    --copper: #e0a264;
-    --copper-deep: #b87333;
-    --code-bg: #0b1119;
-    --radius: 10px;
-    color-scheme: dark;
+    color-scheme: light dark;
+    /* Type: five sizes. Headings are Semi Condensed 500; text is Barlow 400, and 600 only for buttons, labels and the picked option. */
+    --h1: clamp(2.375rem, 1.45rem + 2.9vw, 4rem);
+    --h2: clamp(1.75rem, 1.4rem + 1.25vw, 2.5rem);
+    --h3: 1.3125rem;
+    --body: 1.0625rem;
+    --small: .9375rem;
+    --head: "Barlow Semi Condensed", "Arial Narrow", sans-serif;
+
+    /* The color scale. Everything below and every rule uses these names; the drawings repeat the ones they need. */
+    --white: #fff;
+    --zinc-50: #fafafa; --zinc-100: #f4f4f5; --zinc-200: #e4e4e7; --zinc-300: #d4d4d8; --zinc-400: #a1a1aa; --zinc-500: #71717a;
+    --zinc-600: #52525b; --zinc-700: #3f3f46; --zinc-800: #27272a; --zinc-900: #18181b; --zinc-950: #09090b;
+    --magnum-200: #fce0ac; --magnum-300: #f9c978; --magnum-400: #f7b155; --magnum-600: #e47312; --magnum-700: #bd5711;
+    --mask: #03230f; /* solder mask, deeper than any green in the scale */
+
+    --ground: var(--zinc-100);
+    --surface: var(--white);
+    --tint: var(--zinc-200); /* prompts and notes */
+    --field: var(--white); /* behind the hero board */
+    --ink: var(--zinc-950);
+    --quiet: var(--zinc-600); /* the one color for secondary text */
+    --rule: var(--zinc-300);
+    --edge: var(--zinc-500);
+    --line: var(--magnum-600); /* The trace, step rings and slider. Too light for text. */
+    --link: var(--magnum-700); /* the line under a link; its text keeps the color around it */
+    --focus: var(--magnum-700);
+    --act: var(--magnum-400);
+    --act-over: var(--magnum-300);
+    --on-act: var(--zinc-950);
+    --mark: #000; /* GitHub allows its mark in black or white only. */
+
+    --gutter: clamp(20px, 4vw, 64px);
+    --top: max(68px, 3.5rem); /* header height; the hero is measured against it */
   }
-  * { box-sizing: border-box; }
+  /* Dark: panels are one step above the ground, drawings and code one step below. */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: var(--zinc-900);
+      --surface: var(--zinc-950);
+      --tint: var(--zinc-800);
+      --field: var(--zinc-950);
+      --ink: var(--zinc-50);
+      --quiet: var(--zinc-400);
+      --rule: var(--zinc-700);
+      --line: var(--magnum-400);
+      --link: var(--magnum-400);
+      --focus: var(--magnum-400);
+      --mark: #fff;
+    }
+  }
+  *, ::before, ::after { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; font: 400 var(--body)/1.55 Barlow, system-ui, sans-serif; color: var(--ink); background: var(--ground); }
+  h1, h2, h3, p, ul, ol, figure { margin: 0; padding: 0; }
+  ul, ol { list-style: none; }
+  h1, h2, h3 { font-family: var(--head); font-weight: 500; text-wrap: balance; }
+  h1 { font-size: var(--h1); line-height: 1.05; letter-spacing: -.015em; }
+  h2 { font-size: var(--h2); line-height: 1.12; letter-spacing: -.01em; }
+  h3 { font-size: var(--h3); line-height: 1.25; }
+  p { text-wrap: pretty; }
+  img { display: block; max-width: 100%; }
+  picture { display: contents; }
+  a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; }
+  a:hover { text-decoration-thickness: 2px; }
+  main a, footer a { text-decoration-color: var(--link); }
+  strong { font-weight: 600; }
+  code, pre { font-family: "Sometype Mono", ui-monospace, Menlo, Consolas, monospace; font-size: .94em; font-weight: 400; }
+  code { overflow-wrap: anywhere; }
+  .nb { white-space: nowrap; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; border-radius: 3px; }
+
+  .wrap { width: min(1440px, 100% - 2 * var(--gutter)); margin-inline: auto; }
+  .band { padding-block: clamp(56px, 6vw, 88px); }
+  .intro { max-width: 50em; text-wrap: balance; margin-top: 10px; color: var(--quiet); }
+  .skip { position: absolute; left: var(--gutter); top: -80px; z-index: 9; background: var(--act); color: var(--on-act); padding: 12px 18px; }
+  .skip:focus { top: 12px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: var(--top); }
+  .brand { display: flex; align-items: center; gap: 10px; font: 500 var(--h3)/1 var(--head); text-decoration: none; }
+  .brand img { width: 40px; height: 40px; margin-left: -3px; }
+  nav { display: flex; align-items: center; gap: clamp(14px, 2.4vw, 32px); }
+  nav a { text-decoration: none; padding-block: 9px; }
+  nav a:hover { text-decoration: underline; }
+  .gh { display: grid; place-items: center; width: 44px; height: 44px; margin: 0 -10px 0 -8px; color: var(--mark); }
+  .gh svg { width: 24px; height: 24px; }
+
+  /* The board, 58.42 x 22.86 mm, as stacked layers. --s is the size of 1 mm. */
+  .brd { position: absolute; left: 0; top: 0; width: calc(58.42 * var(--s)); height: calc(22.86 * var(--s)); }
+  .brd img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; }
+
+  /* Hero. The finished board: black solder mask, copper pads and one chip in pale gold. */
+  /* The hero asks for 25.35 mm of board, a gap in the lettering under the gold chip, but never for more than the window has left under the header.
+     The board itself takes no part in the height: it fills what the text leaves and is cut at the bottom. */
+  .hero { --w: clamp(218px, min(40vw, 100vh - 170px), 640px); --want: calc(1.109 * var(--w) + 4.75rem); display: grid; grid-template-rows: 1fr auto; min-height: min(100vh - var(--top), var(--want)); min-height: min(100svh - var(--top), var(--want)); }
+  .field { display: grid; background: var(--field); overflow: hidden; }
+  .field .wrap { display: grid; grid-template-columns: minmax(0, 1fr) var(--w); column-gap: clamp(24px, 5vw, 72px); }
+  .say { align-self: center; padding-block: clamp(20px, 4vh, 40px); }
+  .lead { font-size: var(--h3); line-height: 1.45; max-width: 27em; margin-top: 16px; }
+  .act { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 26px; margin-top: 24px; }
+  .act a:not(.pad) { padding-block: 9px; }
+  .pad { background: var(--act); color: var(--on-act); border-radius: 8px; padding: 11px 22px; font-weight: 600; text-decoration: none; }
+  .pad:hover { background: var(--act-over); }
+  .pad:focus-visible { border-radius: 8px; }
+  .beta { font-size: var(--small); color: var(--quiet); margin-top: 14px; }
+  .stand { position: relative; margin-top: clamp(16px, 4vh, 36px); overflow: hidden; container-type: size; }
+  .stand .brd { --s: calc(100cqw / 22.86); transform-origin: 0 0; transform: translateX(100cqw) rotate(90deg); }
+  .cap { padding-top: 10px; font-size: var(--small); line-height: 1.45; color: var(--quiet); text-align: right; text-wrap: balance; }
+
+  /* A window on a drawing, placed in millimetres: --x --y is the corner shown, --w the width shown, --o* the drawing's own box. */
+  .pane { position: relative; overflow: hidden; background: var(--surface); container-type: inline-size; outline: 1.5px solid var(--edge); outline-offset: -1.5px; }
+  .pane > * { --s: calc(100cqw / var(--w)); }
+  .flash img { position: absolute; left: calc((var(--ox) - var(--x)) * var(--s)); top: calc((var(--oy) - var(--y)) * var(--s)); width: calc(var(--ow) * var(--s)); height: calc(var(--oh) * var(--s)); max-width: none; }
+
+  /* Before and after: two sheets in one frame, with a real range input on top. --p is where the edge sits: at 54% the draft shows its knot of wires, and the redrawn sheet keeps its chip and three titles whole.
+     The words and the frame together are never taller than the window, so the whole sheet can be seen while it moves. */
+  .ba { --p: 54%; --t: 56px; position: relative; display: grid; width: min(100%, max(320px, (100vh - 1.4 * var(--small) - 11px) * 16 / 9)); margin: 26px auto 0; }
+  .ba figure { display: contents; }
+  html:not(.js) .ba figcaption { margin: 24px 0 8px; font: 500 var(--h3)/1.25 var(--head); }
+  .ba img { width: 100%; aspect-ratio: 16 / 9; outline: 1.5px solid var(--edge); outline-offset: -1.5px; }
+  .js .ba figcaption { grid-area: 1 / 1; margin-bottom: 6px; font-size: var(--small); line-height: 1.4; color: var(--quiet); }
+  .js .ba figure + figure figcaption { text-align: right; }
+  .js .ba img { grid-area: 2 / 1; }
+  .js .ba figure + figure img { clip-path: inset(0 0 0 var(--p)); }
+  .ba::after { content: ""; grid-area: 2 / 1; z-index: 1; width: 6px; margin-left: calc(var(--p) - 3px); background: var(--line); pointer-events: none; }
+  /* Half a handle wider than the frame on each side, so the handle's centre is exactly on the edge. */
+  .ba input { grid-area: 2 / 1; z-index: 2; scroll-margin-top: 32px; appearance: none; width: calc(100% + var(--t)); height: 100%; margin: 0 calc(var(--t) / -2); background: none; cursor: ew-resize; touch-action: pan-y; }
+  .ba input:focus { outline: none; }
+  .ba input::-moz-range-track { background: none; }
+  .ba input::-webkit-slider-thumb { appearance: none; box-sizing: border-box; width: var(--t); height: var(--t); border: 7px solid var(--line); border-radius: 50%; background: var(--magnum-200) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2309090b' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 7l-5 5 5 5M16 7l5 5-5 5'/%3E%3C/svg%3E") center / 72% no-repeat; cursor: ew-resize; forced-color-adjust: none; }
+  .ba input::-moz-range-thumb { box-sizing: border-box; width: var(--t); height: var(--t); border: 7px solid var(--line); border-radius: 50%; background: var(--magnum-200) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2309090b' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 7l-5 5 5 5M16 7l5 5-5 5'/%3E%3C/svg%3E") center / 72% no-repeat; cursor: ew-resize; forced-color-adjust: none; }
+  .ba input:focus::-webkit-slider-thumb { outline: 3px solid var(--ink); outline-offset: 3px; }
+  .ba input:focus::-moz-range-thumb { outline: 3px solid var(--ink); outline-offset: 3px; }
+  /* On touch screens only the handle takes the drag, so scrolling past the drawing never moves it. */
+  @media (pointer: coarse) {
+    .ba input { pointer-events: none; }
+    .ba input::-webkit-slider-thumb { pointer-events: auto; }
+    .ba input::-moz-range-thumb { pointer-events: auto; }
   }
-  a { color: var(--copper); }
-  a:hover { color: #f9d2a8; }
-  code, pre { font-family: ui-monospace, "Cascadia Code", "Fira Code", Menlo, Consolas, monospace; font-size: .9em; }
-  :not(pre) > code { background: var(--code-bg); border: 1px solid var(--line); border-radius: 4px; padding: .05em .35em; }
-  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: .9em 1em; overflow-x: auto; margin: .6em 0 0; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  html:not(.js) .ba { display: block; }
+  html:not(.js) .ba input, html:not(.js) .ba::after { display: none; }
 
-  header.top { border-bottom: 1px solid var(--line); }
-  header.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
-  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 700; letter-spacing: .01em; }
-  .brand img { width: 28px; height: 28px; }
-  nav a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: .95em; }
-  nav a:hover { color: var(--text); }
+  /* Solder mask. */
+  .mask { --ink: var(--zinc-50); --quiet: var(--zinc-300); --link: var(--magnum-400); --focus: var(--magnum-400); background: var(--mask); color: var(--ink); position: relative; overflow: hidden; }
+  .mask .text { width: min(560px, 44%); }
+  .pads { margin-top: -9px; } /* the first item has 9 px of its own */
+  .pads li { position: relative; padding: 9px 0 11px 36px; }
+  .pads li::before { content: ""; position: absolute; left: 0; top: 15px; width: 20px; height: 14px; border-radius: 3px; background: var(--magnum-400); }
+  .pads p { color: var(--quiet); margin-top: 2px; text-wrap: balance; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px 26px; margin-top: 18px; }
+  .links a { padding-block: 5px; }
+  /* As tall as the band allows, but never so large that the window's edge cuts the chip, which ends 23 mm in. */
+  .art { position: absolute; inset: 46px 0 46px 53%; container-type: size; }
+  .art .brd { --s: min(100cqh / 22.86, 100cqw / 23.3); top: 50%; translate: 0 -50%; }
+  .art .under { translate: 0 10px; }
+  /* Where the window's edge would cut the next chip, the board moves right and ends in the gap before it. */
+  @container (aspect-ratio < 1.38) { .art .brd { left: max(0px, 100cqw - 25.2 * var(--s)); } }
 
-  .hero { padding: 64px 0 32px; text-align: center; }
-  .hero h1 { font-size: clamp(2rem, 5vw, 3.1rem); line-height: 1.15; margin: 0 0 16px; letter-spacing: -.01em; }
-  .hero h1 span { color: var(--copper); }
-  .hero p.lead { max-width: 700px; margin: 0 auto; color: var(--muted); font-size: 1.15em; }
-  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; }
-  .btn { display: inline-block; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: 600; border: 1px solid var(--line); color: var(--text); background: var(--bg-raised); }
-  .btn:hover { border-color: var(--copper-deep); color: var(--text); }
-  .btn.primary { background: var(--copper-deep); border-color: var(--copper-deep); color: #fff; }
-  .btn.primary:hover { background: #c98243; }
+  /* Features: one chip, gold in every drawing. Headings, texts, drawings and prompts share their rows. */
+  .tri { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: clamp(28px, 4vw, 56px); margin-top: 30px; }
+  .tri > li { display: grid; grid-template-rows: subgrid; grid-row: span 4; }
+  .tri h3 + p { margin-top: 4px; color: var(--quiet); }
+  .see { position: relative; margin-block: 18px 16px; }
+  .flash { --ox: 36.6; --oy: 72.6; --ow: 49.8; --oh: 52.6; --x: 33; --y: 72.3; --w: 57; aspect-ratio: 1 / .93; }
+  /* 8.2 mm around U4, with the board turned so that C12 and pin 8 are at the top, as on the schematic. The crop ends above the "2M" lettering, which would be upside down. */
+  .near { --w: 8.2; aspect-ratio: 1 / .93; background: var(--magnum-400); outline: 0; }
+  .near .brd { left: calc(-13.96 * var(--s)); top: calc(-4.5 * var(--s)); rotate: 180deg; }
+  /* Five films fanned out, each one layer further down. */
+  .films { position: relative; aspect-ratio: 1 / .93; container-type: inline-size; }
+  .film .brd { transform-origin: 0 0; transform: translateX(calc(22.86 * var(--s))) rotate(90deg); }
+  .film { --s: calc(28cqw / 22.86); --lit: 1; position: absolute; z-index: calc(5 - var(--i)); left: calc(var(--i) * 18cqw); top: calc(var(--i) * 2.2cqw); width: 28cqw; height: calc(58.42 * var(--s)); filter: brightness(var(--lit)) drop-shadow(0 2px 1px #0006); }
+  /* The lower coppers sit a little darker, so the stack reads as five layers. */
+  .film:nth-child(4) { --lit: .92; }
+  .film:nth-child(5) { --lit: .84; }
+  /* Both themes use files the page already has. A picture element would load them again for dark. */
+  .night { display: none; }
+  @media (prefers-color-scheme: dark) { .day { display: none; } .night { display: block; } }
+  .films ul { position: absolute; bottom: 0; left: 0; display: flex; }
+  .films li { width: min-content; min-width: 18cqw; padding-right: 4px; flex: none; font-size: clamp(13px, 3.9cqw, var(--small)); line-height: 1.2; color: var(--quiet); }
+  .films li:first-child { min-width: 28cqw; }
+  .ask { background: var(--tint); border-radius: 8px; padding: 12px 16px 14px; line-height: 1.4; }
+  .ask small { display: block; font-size: var(--small); color: var(--quiet); }
 
+  /* A thin line sets Install and the questions apart in light. In dark, Install has its own ground. */
+  #install > .wrap, .faq { border-top: 1.5px solid var(--rule); }
 
-  section { padding: 56px 0 8px; }
-  section h2 { font-size: 1.7rem; margin: 0 0 8px; }
-  section > .wrap > p.intro { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+  /* Install: the picked pads and the steps share one copper trace. */
+  .route { position: relative; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 104px; margin-top: 36px; }
+  html:not(.js) .route { display: block; }
+  html:not(.js) .picker, .js .nojs { display: none; }
+  .trace { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .trace path { fill: none; stroke: var(--line); stroke-width: 8; stroke-linejoin: round; stroke-linecap: round; }
+  html:not(.js) .trace { display: none; }
+  fieldset { border: 0; padding: 0; margin: 0 0 22px; min-width: 0; }
+  legend { padding: 0; margin-bottom: 4px; font-size: var(--small); color: var(--quiet); }
+  .opt { display: flex; align-items: center; gap: 12px; padding-block: 6px; cursor: pointer; }
+  .opt::after { content: ""; order: 1; flex: 1; border-bottom: 1px solid var(--rule); }
+  .opt:hover::after { border-color: var(--ink); }
+  .opt:has(:checked) { font-weight: 600; }
+  .opt input { appearance: none; scroll-margin: 12px; order: 2; position: relative; z-index: 1; flex: none; width: 24px; height: 24px; margin: 0; border: 6px solid var(--edge); border-radius: 50%; background: var(--ground); cursor: pointer; }
+  .opt:hover input { border-color: var(--ink); }
+  .opt input:checked { border-color: var(--ink); background: var(--act); }
+  .opt input:focus { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 50%; }
 
-  .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
-  .feature { background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
-  .feature h3 { margin: 0 0 6px; font-size: 1.05rem; color: var(--copper); }
-  .feature p { margin: 0; color: var(--muted); font-size: .95em; }
+  .steps { counter-reset: step; }
+  .steps.last { counter-reset: step 2; }
+  .steps > li { counter-increment: step; position: relative; padding: 0 0 34px 62px; max-width: 840px; }
+  .steps.last > li { padding-bottom: 0; }
+  .steps > li::before { content: counter(step); position: absolute; z-index: 1; left: 0; top: -7px; width: 40px; height: 40px; border-radius: 50%; background: var(--magnum-200); border: 5px solid var(--line); display: grid; place-items: center; font: 500 var(--body)/1 var(--head); color: var(--zinc-950); }
+  html:not(.js) .steps > li::after { content: ""; position: absolute; left: 16px; top: 30px; bottom: 0; width: 8px; background: var(--line); }
+  /* Step 3 belongs to both paths, so neither path's line runs into it. */
+  html:not(.js) .steps > li:last-child::after { bottom: 34px; }
+  html:not(.js) .steps.last > li::after { display: none; }
+  html:not(.js) .steps.last { border-top: 1.5px solid var(--edge); padding-top: 40px; }
+  html:not(.js) .zip span { display: block; }
+  .steps h3 { margin-bottom: 8px; }
+  .steps p { max-width: 42em; margin-bottom: 12px; }
+  .path { margin: 0 0 24px; }
+  .steps .label { font-weight: 600; margin-bottom: 4px; }
+  .note { font-size: var(--small); color: var(--quiet); }
+  .dl { display: inline-block; background: var(--act); color: var(--on-act); border-radius: 8px; padding: 9px 18px; margin: 0 10px 6px 0; font-size: var(--body); font-weight: 600; text-decoration: none; }
+  .dl:hover { background: var(--act-over); }
+  .dl:focus-visible { border-radius: 8px; }
+  .cmd { display: flex; background: var(--surface); border: 1.5px solid var(--edge); border-radius: 8px; margin: 2px 0 16px; }
+  .cmd pre { flex: 1; min-width: 0; margin: 0; padding: 12px 16px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+  .cmd button { flex: none; min-width: 88px; border: 0; border-left: 1.5px solid var(--edge); border-radius: 0 6px 6px 0; background: none; color: inherit; font: 600 var(--small)/1.3 Barlow, sans-serif; padding: 10px 16px; cursor: pointer; }
+  .cmd button:hover { background: var(--tint); }
+  details { border: 1.5px solid var(--edge); border-radius: 8px; margin-bottom: 16px; }
+  summary { cursor: pointer; padding: 11px 16px; }
+  details > div { padding: 4px 16px 2px; }
+  /* Starts where the step text does, so the trace never runs beside its edge. */
+  .k11 { background: var(--tint); color: var(--ink); border-radius: 8px; padding: 12px 16px; margin: 0 0 32px 62px; max-width: 778px; text-wrap: balance; }
 
-  ol.steps { list-style: none; counter-reset: step; padding: 0; margin: 0; }
-  ol.steps > li { counter-increment: step; position: relative; padding: 0 0 28px 52px; }
-  ol.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 34px; height: 34px; border-radius: 50%; background: var(--bg-raised); border: 1px solid var(--copper-deep); color: var(--copper); display: grid; place-items: center; font-weight: 700; }
-  ol.steps h3 { margin: 2px 0 8px; font-size: 1.15rem; }
-  ol.steps p, ol.steps ul { margin: .4em 0; }
+  /* The answers start where the text of the install steps does. */
+  .faq { display: grid; grid-template-columns: 406px minmax(0, 1fr); row-gap: 24px; }
+  .faq div + div { margin-top: 26px; }
+  .faq h3 { margin-bottom: 4px; }
+  .faq p { max-width: 36em; }
+  .faq .more { margin-top: 26px; color: var(--quiet); }
 
-  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
-  .tabs button { font: inherit; font-size: .9em; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
-  .tabs button[aria-selected="true"] { background: var(--copper-deep); border-color: var(--copper-deep); color: #fff; }
-  .tabs button:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
-  .pickers { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0 0 24px; }
-  .picker-label { display: block; color: var(--muted); font-size: .85em; text-transform: uppercase; letter-spacing: .06em; }
-  /* Without script every OS and client variant stays visible, each labelled. */
-  .js .panel-label, .js .nojs-only { display: none; }
-  .panel-label { font-weight: 600; margin: 14px 0 0; }
-  .nojs-only { color: var(--muted); font-weight: 400; }
-  .note { color: var(--muted); font-size: .92em; }
-  details.manual { margin-top: 12px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
-  details.manual summary { cursor: pointer; font-weight: 600; color: var(--copper); }
-  details.manual[open] summary { margin-bottom: 10px; }
-  details.manual p { margin: .5em 0; }
+  .core { --ink: var(--zinc-50); --quiet: var(--zinc-400); --link: var(--magnum-400); --focus: var(--magnum-400); background: var(--zinc-950); color: var(--ink); }
+  #next { padding-bottom: clamp(36px, 4vw, 56px); }
+  .next { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 48px; margin-top: 26px; }
+  .next li { display: grid; grid-template-rows: subgrid; grid-row: span 2; align-content: start; padding-bottom: 22px; }
+  .next a { justify-self: start; font: 500 var(--h3)/1.25 var(--head); padding-block: 4px; }
+  .next p { color: var(--quiet); }
+  footer { padding-bottom: 40px; font-size: var(--small); }
+  footer .wrap { border-top: 1px solid var(--zinc-700); padding-top: 24px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px 72px; align-items: start; }
+  footer p { max-width: 50em; color: var(--quiet); }
+  footer .links { color: var(--ink); margin: -5px 0 0; gap: 2px 22px; }
+  @media (prefers-color-scheme: dark) {
+    #install { --ground: var(--zinc-800); --tint: var(--zinc-700); --rule: var(--zinc-600); --edge: var(--zinc-400); background: var(--ground); }
+    #install > .wrap, .faq { border-color: transparent; }
+  }
 
-  .next { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-  .next a.card { display: block; text-decoration: none; color: var(--text); background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
-  .next a.card:hover { border-color: var(--copper-deep); }
-  .next a.card strong { color: var(--copper); display: block; margin-bottom: 4px; }
-  .next a.card span { color: var(--muted); font-size: .95em; }
-
-  footer { margin-top: 64px; border-top: 1px solid var(--line); padding: 24px 0 40px; color: var(--muted); font-size: .9em; }
-  footer p { margin: .3em 0; }
-
-  @media (max-width: 640px) {
-    nav a:not(.gh) { display: none; }
-    .hero { padding-top: 40px; }
-    ol.steps > li { padding-left: 0; padding-top: 44px; }
+  @media (max-width: 1240px) {
+    .next { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    footer .wrap { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 960px) {
+    .faq, .tri { grid-template-columns: minmax(0, 1fr); }
+    .mask { padding-bottom: 40px; }
+    .mask .text { width: auto; max-width: 40em; }
+    .art { --mm: calc(1000px / 58.42); position: relative; inset: auto; height: calc(22.86 * var(--mm)); margin: 40px 0 0 var(--gutter); }
+    .art .brd { --s: var(--mm); left: 0; }
+    .art .under { translate: 0 7px; }
+    .route { grid-template-columns: minmax(0, 1fr); gap: 32px; margin-top: 28px; }
+    fieldset { margin-bottom: 14px; }
+    .opts { display: flex; flex-wrap: wrap; gap: 2px 22px; }
+    .opt { padding-block: 9px; }
+    .opt::after { display: none; }
+    .opt input { order: 0; }
+  }
+  @media (min-width: 620px) and (max-width: 960px) {
+    .tri { row-gap: 44px; }
+    .tri > li { grid-template: auto auto 1fr / minmax(0, 1fr) clamp(260px, 38%, 300px); grid-row: auto; column-gap: 40px; }
+    .see { grid-area: 1 / 2 / 4 / 3; margin: 0; }
+    .ask { align-self: start; margin-top: 18px; }
+  }
+  /* Where the longest prompt wraps, every box gets its two lines, so the three stay equal. */
+  @media (max-width: 459px), (min-width: 620px) and (max-width: 819px) {
+    .ask { min-height: calc(26px + var(--small) * 1.4 + var(--body) * 2.8); align-content: center; }
+  }
+  @media (max-width: 619px) {
+    .tri > li { display: block; }
+    .tri > li + li { margin-top: 48px; }
+    .see { max-width: 420px; }
+  }
+  @media (max-width: 700px) {
+    :root { --top: max(60px, 3.25rem); }
+    .brand { gap: 8px; }
+    .brand img { width: 36px; height: 36px; }
+    .ba { --t: 40px; }
+    /* A 30 px ring in a 40 px target, so the handle hides less of the small sheet. */
+    .ba input::-webkit-slider-thumb { border: 5px solid transparent; background-clip: padding-box; box-shadow: inset 0 0 0 4px var(--line); }
+    .ba input::-moz-range-thumb { border: 5px solid transparent; background-clip: padding-box; box-shadow: inset 0 0 0 4px var(--line); }
+    .ba input:focus::-webkit-slider-thumb { outline-offset: -2px; }
+    .ba input:focus::-moz-range-thumb { outline-offset: -2px; }
+    .ba::after { width: 4px; margin-left: calc(var(--p) - 2px); }
+    .art { --mm: calc(680px / 58.42); }
+    .art .under { translate: 0 5px; }
+    .opts { gap: 2px 13px; }
+    .opt { gap: 8px; }
+    .next { grid-template-columns: minmax(0, 1fr); }
+    .k11 { margin-left: 0; }
+    .steps > li { padding-left: 52px; }
+    .cmd { display: block; }
+    .cmd button { display: block; width: 100%; min-height: 44px; border-left: 0; border-top: 1.5px solid var(--edge); border-radius: 0 0 6px 6px; }
+    .dl { display: block; text-align: center; padding-inline: 10px; margin-right: 0; margin-bottom: 10px; }
+  }
+  @media (max-width: 479px) {
+    .from-480 { display: none; }
+    nav { gap: 11px; }
+    .many { display: grid; grid-template-columns: 1fr 1fr; }
+  }
+  /* The hero links to the same guide as Docs. */
+  @media (max-width: 389px) { .from-390 { display: none; } }
+  @media (max-width: 345px) { .brand { font-size: var(--body); } }
+  @media (max-width: 559px) {
+    .hero { --want: calc(1.1 * (100vw - 2 * var(--gutter)) + 29rem); }
+    .field .wrap { grid-template: auto 1fr / minmax(0, 1fr); }
+    .say { padding: 24px 0 0; }
+    .lead { font-size: var(--body); margin-top: 12px; }
+    .act { gap: 4px 12px; margin-top: 18px; }
+    .act .pad { padding-inline: 16px; }
+    .beta { margin-top: 8px; }
+    .stand { margin-top: 20px; }
+    .cap { text-align: left; text-wrap: pretty; }
+    /* Too low for the upright board to show its gold chip: lay it on its side, running off the right edge. */
+    .stand { margin-right: calc(-1 * var(--gutter)); }
+    .stand .brd { --s: calc((100cqw - var(--gutter)) / 22.86); transform: translateX(calc(100cqw - var(--gutter))) rotate(90deg); }
+    @container (aspect-ratio > 1.12) { .stand .brd { --s: calc(100cqh / 19.4); transform: none; } }
+  }
+  /* A phone on its side, or any short window: the text has to fit first. */
+  @media (max-height: 480px) and (min-width: 560px), (max-height: 599px) and (min-width: 560px) and (max-width: 900px) {
+    :root { --h1: clamp(1.75rem, .5rem + 6vh, 2.5rem); }
+    .say { padding-block: clamp(2px, 5vh - 14px, 16px); }
+    .lead { font-size: var(--body); line-height: 1.4; margin-top: clamp(4px, 5vh - 12px, 12px); }
+    .act { gap: 0 16px; margin-top: clamp(8px, 5vh - 8px, 18px); }
+    .act .pad { padding: 8px 18px; }
+    .act a:not(.pad) { padding-block: 6px; }
+    .beta { margin-top: 4px; }
+    .cap { padding-top: 6px; }
+  }
+  /* Here the board also narrows, so the two actions stay on one line. */
+  @media (max-height: 599px) and (min-width: 560px) and (max-width: 900px) {
+    :root { --top: max(52px, 3.25rem); }
+    .hero { --w: clamp(130px, min(100vw - 430px, 65vh - 80px), 66px + 28.75vw); }
+    .field .wrap { column-gap: 24px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    /* Like filling a zone in KiCad: the copper floods out from the gold chip. */
+    .pour { animation: pour .9s cubic-bezier(.3, .6, .2, 1) .15s backwards; }
+    @keyframes pour { from { clip-path: circle(0% at 30.4% 63.8%); } to { clip-path: circle(90% at 30.4% 63.8%); } }
+  }
+  @media (forced-colors: active) {
+    .opt input:checked { background: Highlight; forced-color-adjust: none; }
+    .gh { color: LinkText; }
+    :is(.pad, .dl, .ask):not(:focus-visible) { outline: 1px solid; }
+    .ba::after { background: CanvasText; }
   }
 </style>
 </head>
 <body>
-<header class="top">
-  <div class="wrap">
-    <a class="brand" href="./"><img src="icon.png" alt="" width="28" height="28">Copperpour</a>
-    <nav aria-label="Main">
-      <a href="#features">Features</a>
+<a class="skip" href="#main">Skip to main content</a>
+
+<header>
+  <div class="wrap top">
+    <a class="brand" href="./"><img src="img/icon.svg" alt="" width="46" height="46">Copperpour</a>
+    <nav aria-label="Primary">
+      <a href="#safety">Safety</a>
+      <a class="from-480" href="#features">Features</a>
       <a href="#install">Install</a>
-      <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/GETTING_STARTED.md">Docs</a>
-      <a class="gh" href="https://github.com/Copperpour/Copperpour">GitHub</a>
+      <a class="from-390" href="https://github.com/Copperpour/Copperpour/blob/main/docs/GETTING_STARTED.md">Docs</a>
+      <a class="gh" href="https://github.com/Copperpour/Copperpour" aria-label="GitHub"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943"/></svg></a>
     </nav>
   </div>
 </header>
 
-<main>
+<main id="main" tabindex="-1">
   <div class="hero">
-    <div class="wrap">
-      <h1>AI-assisted PCB design<br>for <span>KiCad 10 and 11</span></h1>
-      <p class="lead">Copperpour is an open-source KiCad plugin and MCP server. It lets Claude and
-        other AI assistants work on your schematics and boards directly: placing and wiring
-        parts, laying out the PCB, running checks and exporting production files.</p>
-      <div class="actions">
-        <a class="btn primary" href="#install">Install Copperpour</a>
-        <a class="btn" href="https://github.com/Copperpour/Copperpour/blob/main/docs/GETTING_STARTED.md">Your first board</a>
-        <a class="btn" href="https://github.com/Copperpour/Copperpour">Source on GitHub</a>
+    <div class="field">
+      <div class="wrap">
+      <div class="say">
+        <h1>AI-assisted schematics and PCBs in KiCad</h1>
+        <p class="lead">Edit KiCad 10 and 11 projects with your AI assistant over MCP. You can undo live board edits.</p>
+        <div class="act">
+          <a class="pad" href="#install">Install Copperpour</a>
+          <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/GETTING_STARTED.md">Design your first board</a>
+        </div>
+        <p class="beta">Beta, AGPL-3.0.</p>
+      </div>
+      <!-- RoyalBlue54L Feather by Lords Boards, CERN-OHL-P v2: see img/NOTICE.txt. -->
+      <div class="stand"><div class="brd"><img src="img/holes.svg#black" alt=""><img class="pour" src="img/copper.svg#black" alt=""><img src="img/pads.svg#black" alt="Front of the RoyalBlue54L Feather board by Lords Boards, with silkscreen and the nRF52833 chip (U5) picked out in gold, plotted by KiCad and recolored. Not designed by Copperpour."></div></div>
       </div>
     </div>
+    <p class="wrap cap">RoyalBlue54L Feather by Lords Boards, <a class="nb" href="img/LICENSE-RoyalBlue54L.txt">CERN-OHL-P v2</a>. Plotted by KiCad and recolored; not designed by Copperpour.</p>
   </div>
 
-  <section id="features">
+  <section id="example" class="band" aria-labelledby="example-h">
     <div class="wrap">
-      <h2>What it does</h2>
-      <p class="intro">Instead of describing changes and applying them by hand, your assistant works
-        on the KiCad project itself, through the
-        <a href="https://modelcontextprotocol.io">Model Context Protocol</a>.</p>
-      <div class="features">
-        <div class="feature"><h3>Schematic capture</h3><p>Place symbols from KiCad's libraries and wire them by pin name, with revision-checked writes that stop rather than overwrite a newer save.</p></div>
-        <div class="feature"><h3>PCB layout</h3><p>Place, move and route footprints live through KiCad's IPC API, with KiCad's own undo and redo.</p></div>
-        <div class="feature"><h3>Design checks</h3><p>ERC, DRC, connectivity, decoupling and power-rail audits, and BOM health checks.</p></div>
-        <div class="feature"><h3>Production files</h3><p>Gerbers, drill files, BOM, pick-and-place, 3D models and PDF from <code>kicad-cli</code>.</p></div>
-        <div class="feature"><h3>Parts and templates</h3><p>Search a local JLCPCB catalog for in-stock parts, and start from reference circuits like USB-C, LDO, buck and I²C.</p></div>
-        <div class="feature"><h3>One small binary</h3><p>A single Rust executable, with no Node.js or Python to install. Toolsets load on demand to keep the assistant's context small.</p></div>
+      <h2 id="example-h">Same circuit, easier to read</h2>
+      <p class="intro">Turn a tangled draft into clean, named blocks without redrawing by hand. Example made with Copperpour.</p>
+      <div class="ba">
+        <figure><figcaption>Before</figcaption><picture><source media="(prefers-color-scheme: dark)" srcset="img/sheet-before.svg?dark#dark"><img src="img/sheet-before.svg" alt="Draft ESP32-C3 sensor schematic with 24 parts in rows, capacitors along the top, resistors along the bottom, and long looping wires that cross 71 times."></picture></figure>
+        <figure><figcaption>After</figcaption><picture><source media="(prefers-color-scheme: dark)" srcset="img/sheet-after.svg?dark#dark"><img src="img/sheet-after.svg" alt="Redrawn ESP32-C3 sensor schematic arranged into seven titled blocks (USB-C, 3.3 V supply, Reset and boot, Sensor, ESP32-C3, Serial port, Status LED) with named nets and zero wire crossings."></picture></figure>
+        <input type="range" min="0" value="54" step="2" autocomplete="off" aria-label="Compare draft and redrawn schematics">
       </div>
     </div>
   </section>
 
-  <section id="install">
+  <section id="safety" class="band mask" aria-labelledby="safety-h">
     <div class="wrap">
-      <h2>Install</h2>
-      <p class="intro">You need <strong>KiCad 10 or 11</strong> on Windows, macOS or Linux, and an MCP
-        client such as Claude Desktop, Claude Code, Codex, Cursor, Antigravity or Gemini CLI. Pick
-        your system and client for one direct path with no duplicate installs. KiCad 11 needs
-        Copperpour 0.22.0 or newer.</p>
-
-      <div class="pickers">
-        <div class="picker">
-          <span class="picker-label" id="label-os" hidden>Your system</span>
-          <div class="tabs" role="tablist" aria-labelledby="label-os" data-group="os" hidden>
-            <button role="tab" id="tab-os-windows" aria-controls="install-steps" data-key="windows">Windows</button>
-            <button role="tab" id="tab-os-macos" aria-controls="install-steps" data-key="macos">macOS</button>
-            <button role="tab" id="tab-os-linux" aria-controls="install-steps" data-key="linux">Linux</button>
-          </div>
-        </div>
-        <div class="picker">
-          <span class="picker-label" id="label-client" hidden>Your AI client</span>
-          <div class="tabs" role="tablist" aria-labelledby="label-client" data-group="client" hidden>
-            <button role="tab" id="tab-client-desktop" aria-controls="install-steps" data-key="desktop">Claude Desktop</button>
-            <button role="tab" id="tab-client-code" aria-controls="install-steps" data-key="code">Claude Code</button>
-            <button role="tab" id="tab-client-codex" aria-controls="install-steps" data-key="codex">Codex</button>
-            <button role="tab" id="tab-client-cursor" aria-controls="install-steps" data-key="cursor">Cursor</button>
-            <button role="tab" id="tab-client-antigravity" aria-controls="install-steps" data-key="antigravity">Antigravity</button>
-            <button role="tab" id="tab-client-gemini" aria-controls="install-steps" data-key="gemini">Gemini CLI</button>
-            <button role="tab" id="tab-client-other" aria-controls="install-steps" data-key="other">Other clients</button>
-          </div>
-        </div>
+      <div class="text">
+        <h2 class="sr" id="safety-h">Safety</h2>
+        <ul class="pads" role="list">
+          <li><h3>Safe schematic writes</h3><p>Edits saved <code>.kicad_sch</code> files offline and stops before overwriting open sheets or newer saves.</p></li>
+          <li><h3>Live PCB edits</h3><p>Updates your open board live in KiCad, so you can undo and redo changes.</p></li>
+          <li><h3>Real KiCad checks</h3><p>Runs ERC, DRC and exports with KiCad; skipped checks never count as passing.</p></li>
+          <li><h3>Local and private</h3><p>One local Rust binary. No cloud account, automatic bug reports or background update checks.</p></li>
+        </ul>
+        <p class="links">
+          <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/RELIABILITY_CONTRACT.md">Reliability contract</a>
+          <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/ARCHITECTURE_DIAGRAMS.md">Architecture diagrams</a>
+          <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CONFIGURATION.md#issue-reporting-and-privacy">Privacy</a>
+        </p>
       </div>
+    </div>
+    <div class="art" aria-hidden="true"><div class="brd"><img class="under" src="img/holes.svg#shadow" alt=""><img src="img/holes.svg#mask" alt=""><img src="img/copper.svg#mask" alt=""><img src="img/pads.svg#mask" alt=""></div></div>
+  </section>
 
-      <ol class="steps" id="install-steps" aria-live="polite">
-        <li data-client-only="desktop">
-          <h3>Install the Claude Desktop extension<span class="nojs-only"> (Claude Desktop)</span></h3>
-          <p data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-windows-x86_64.mcpb">Download the Windows extension (.mcpb)</a></p>
-          <p data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-macos-universal.mcpb">Download the macOS extension (.mcpb)</a>
-            for Apple Silicon and Intel Macs.</p>
-          <p data-os-only="linux">Download the Linux extension (.mcpb) for
-            <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-x86_64.mcpb">x86_64</a>
-            or
-            <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-aarch64.mcpb">aarch64 (Arm64)</a>.
-            Claude Desktop for Linux is a beta or community build; see the
-            <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md#linux-notes">Linux
-            notes</a>.</p>
-          <p>In Claude Desktop, open <strong>Settings → Extensions → Advanced settings → Install
-            Extension…</strong> and choose the file<span data-os-only="windows macos">, or
-            double-click it</span>. There are no configuration files to edit.</p>
-          <p class="note">The extension carries its own Copperpour server, so you don't need the KiCad
-            plugin. The KiCad PCM plugin is optional and only adds the <strong>Copperpour
-            Settings</strong> toolbar action in PCB Editor and, on KiCad 10, the opt-in
-            native Specctra export bridge. See the
-            <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md">Claude
-            Desktop extension guide</a>.</p>
-        </li>
-
-        <li data-client-only="desktop">
-          <h3>Turn on the KiCad API<span class="nojs-only"> (Claude Desktop)</span></h3>
-          <p>In KiCad, turn on <strong>Preferences → Plugins → Enable KiCad API</strong>. The PCB
-            tools need KiCad running with the board open. Schematic editing, exports, ERC and DRC
-            work without the KiCad window.</p>
-        </li>
-
-        <li data-client-only="code codex cursor antigravity gemini other">
-          <h3>Install Copperpour<span class="nojs-only"> (KiCad plugin or CLI binary)</span></h3>
-          <p>In KiCad, open <strong>Plugin and Content Manager</strong>, find
-            <strong>Copperpour</strong> on the <strong>Plugins</strong> tab, choose
-            <strong>Install</strong>, then <strong>Apply Pending Changes</strong>, and restart
-            KiCad. Then turn on <strong>Preferences → Plugins → Enable KiCad API</strong>, which the
-            PCB tools need.</p>
-          <p class="note">If KiCad doesn't list the latest release yet, download the package and choose
-            <strong>Install from File</strong> instead:
-            <span data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-windows.zip">Windows KiCad package (.zip)</a></span><span data-os-only="macos" data-sep>,
-              <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-macos.zip">macOS KiCad package (.zip)</a>
-              for Apple Silicon and Intel Macs</span><span data-os-only="linux" data-sep>,
-              <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Linux KiCad package (.zip)</a>
-              for x86_64 and aarch64</span>.</p>
-          <p class="note" data-os-only="macos linux"><span class="nojs-only">macOS / Linux: </span>Prefer a binary on <code>PATH</code>? Install
-            with <code>brew install copperpour/tap/copperpour</code> instead of the KiCad plugin
-            (installing only one avoids duplicate copies). The KiCad PCM plugin adds the
-            <strong>Copperpour Settings</strong> toolbar button in PCB Editor and, on KiCad 10,
-            the opt-in native Specctra export bridge.</p>
-          <p class="note" data-os-only="windows"><span class="nojs-only">Windows: </span>Prefer a standalone binary on <code>PATH</code>?
-            Use <code>cargo binstall --git https://github.com/Copperpour/Copperpour copperpour</code>
-            instead of the KiCad plugin (installing only one avoids duplicate copies). The KiCad PCM
-            plugin adds the <strong>Copperpour Settings</strong> toolbar button in PCB Editor
-            and, on KiCad 10, the opt-in native Specctra export bridge.</p>
-        </li>
-
-        <li data-client-only="code codex cursor antigravity gemini other">
-          <h3>Connect your AI client<span class="nojs-only"> (other clients)</span></h3>
-          <div data-client-only="code codex cursor antigravity">
-            <p class="panel-label">Claude Code, Codex, Cursor and Antigravity</p>
-            <p>Open <strong>Copperpour Settings</strong> from KiCad's PCB Editor toolbar, or run
-              <code>copperpour settings</code> if Copperpour is on <code>PATH</code>. Under
-              <strong>AI clients</strong>, select <strong>Connect a client</strong>, pick your
-              client, and select <strong>Connect</strong>. Then restart the client.</p>
-            <details class="manual">
-              <summary>Manual configuration or conflict resolution</summary>
-              <p>If Settings shows <strong>Needs attention</strong> for a client, open it there and
-                select <strong>Reconnect</strong> to replace a conflicting entry, or follow the
-                manual steps in the
-                <a href="https://github.com/Copperpour/Copperpour#step-2-register-the-mcp-server">README's
-                Step 2</a>. To register by hand:</p>
-              <div data-client-only="code">
-                <p class="panel-label">Claude Code</p>
-                <p>Register in your user profile via the CLI:</p>
-                <pre><code>claude mcp add --transport stdio --scope user copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --client claude --stdio</code></pre>
-                <p>Or add to <code>.mcp.json</code> in your project's root:</p>
-                <pre><code>{
-  "mcpServers": {
-    "copperpour": { "command": "<span data-server-path>/path/to/copperpour</span>" }
-  }
-}</code></pre>
-              </div>
-              <div data-client-only="codex">
-                <p class="panel-label">Codex</p>
-                <pre><code>codex mcp add copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --client codex --stdio</code></pre>
-              </div>
-              <div data-client-only="cursor">
-                <p class="panel-label">Cursor</p>
-                <p>Add to <code>~/.cursor/mcp.json</code>:</p>
-                <pre><code>{
-  "mcpServers": {
-    "copperpour": {
-      "command": "<span data-server-path>/path/to/copperpour</span>",
-      "args": ["--stdio"]
-    }
-  }
-}</code></pre>
-              </div>
-              <div data-client-only="antigravity">
-                <p class="panel-label">Antigravity</p>
-                <pre><code>agy mcp add copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --stdio</code></pre>
-              </div>
-            </details>
-          </div>
-
-          <div data-client-only="gemini">
-            <p class="panel-label">Gemini CLI</p>
-            <p>Add to <code>~/.gemini/settings.json</code> (or run
-              <code>gemini mcp add --scope user copperpour "<span data-server-path data-shell>/path/to/copperpour</span>" -- --stdio</code>):</p>
-            <pre><code>{
-  "mcpServers": {
-    "copperpour": {
-      "command": "<span data-server-path>/path/to/copperpour</span>",
-      "args": ["--stdio"]
-    }
-  }
-}</code></pre>
-            <p class="note">Optional native skills: run
-              <code>"<span data-server-path data-shell>/path/to/copperpour</span>" init --client gemini</code>
-              (or <code>copperpour init --client gemini</code> if installed on <code>PATH</code>).
-              <span data-os-only="windows">In PowerShell on Windows, put <code>&amp;</code> and a
-                space in front of the quoted path.</span></p>
-          </div>
-
-          <div data-client-only="other">
-            <p class="panel-label">Other MCP clients</p>
-            <p>Register a stdio server whose command is the Copperpour binary, with no arguments.
-              Most clients take this shape:</p>
-            <pre><code>{
-  "mcpServers": {
-    "copperpour": { "command": "<span data-server-path>/path/to/copperpour</span>" }
-  }
-}</code></pre>
-          </div>
-
-          <p class="note">The KiCad package installs the server at
-            <span data-os-only="windows"><code>C:\Users\&lt;YOU&gt;\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\bin\copperpour.exe</code>
-              on Windows; replace <code>&lt;YOU&gt;</code> with your user name</span><span data-os-only="macos" data-sep>,
-              <code>~/Documents/KiCad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour</code>
-              on macOS</span><span data-os-only="linux" data-sep>,
-              <code>~/.local/share/kicad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour</code>
-              on Linux</span>.
-            <span data-os-only="macos linux">If your client doesn't expand <code>~</code>, write
-              out your home folder instead.</span>
-            For a binary installed on <code>PATH</code> (Homebrew or <code>cargo-binstall</code>),
-            use the path from <span data-os-only="macos linux"><code>which copperpour</code></span><span data-os-only="windows" data-sep>, <code>where.exe copperpour</code> on Windows</span>
-            instead of the PCM path above.
-            On KiCad 11, replace <code>10.0</code> with <code>11.0</code> in the package paths and
-            commands on this page.</p>
-        </li>
-
+  <section id="features" class="band" aria-labelledby="features-h">
+    <div class="wrap">
+      <h2 id="features-h">From schematic to fab</h2>
+      <p class="intro">Ask your assistant to build, check and export KiCad boards.</p>
+      <ol class="tri" role="list">
         <li>
-          <h3>Check that it works</h3>
-          <p>Ask your assistant something read-only about an existing project:</p>
-          <pre><code>Show the project info for ~/kicad/myboard/myboard.kicad_pro.</code></pre>
-          <p>It should answer with the project's name, its schematic and PCB paths, and the KiCad
-            version that wrote them. If the tools don't show up, ask for
-            <code>get_installation_info</code>, or see
-            <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
+          <h3>Schematic capture</h3><p>Place and wire symbols from KiCad libraries or local JLCPCB parts, then catch wiring mistakes with ERC.</p>
+          <div class="see">
+            <div class="pane flash"><picture><source media="(prefers-color-scheme: dark)" srcset="img/flash-sheet.svg?dark#dark"><img src="img/flash-sheet.svg" loading="lazy" alt="Schematic detail of flash chip U4 (W25Q16JVUXIQ) with 100 nF decoupling capacitor C12 on VDD, ground pins wired to GND, and six signal pins wired by net name."></picture></div>
+          </div>
+          <p class="ask"><small>Example prompt</small>Run ERC and fix what you can.</p>
+        </li>
+        <li>
+          <h3>PCB layout</h3><p>Place parts and route live in KiCad, or autoroute with Freerouting. Catch layout errors with DRC.</p>
+          <div class="see">
+            <div class="pane near">
+              <div class="brd"><img src="img/holes.svg" alt=""><img src="img/copper.svg" alt=""><img src="img/pads.svg#u4" alt=""><img src="img/chip.svg" alt="Board crop showing flash chip U4 as the same gold block as on the schematic, surrounded by pads, tracks and vias, with capacitor C12 directly above its supply pin."></div>
+            </div>
+          </div>
+          <p class="ask"><small>Example prompt</small>Run DRC and list the violations.</p>
+        </li>
+        <li>
+          <h3>Fabrication exports</h3><p>Before you order, validate your board against JLCPCB, PCBWay or OSH Park limits and export production files.</p>
+          <div class="see">
+            <div class="films">
+              <div role="img" aria-label="Five fanned RoyalBlue54L Feather fabrication layers with flash chip U4 marked in gold on the front layer: silkscreen, solder mask, front copper, inner ground plane and back copper.">
+                <div class="film" style="--i: 0"><div class="brd"><img class="day" src="img/holes.svg#film" alt=""><img class="day" src="img/pads.svg#silk" alt=""><img class="night" src="img/holes.svg#film-dark" alt=""><img class="night" src="img/pads.svg#silk-dark" alt=""><img src="img/chip.svg" alt=""></div></div>
+                <div class="film" style="--i: 1"><div class="brd"><img src="img/pads.svg#film" alt=""></div></div>
+                <div class="film" style="--i: 2"><div class="brd"><img src="img/holes.svg" alt=""><img src="img/copper.svg" alt=""></div></div>
+                <div class="film" style="--i: 3"><div class="brd"><img src="img/holes.svg" alt=""><img src="img/ground-plane.svg" loading="lazy" alt=""></div></div>
+                <div class="film" style="--i: 4"><div class="brd"><img src="img/holes.svg" alt=""><img src="img/back-copper.svg" loading="lazy" alt=""></div></div>
+              </div>
+              <ul role="list"><li>Silkscreen</li><li>Solder mask</li><li>Front copper</li><li>Ground plane</li><li>Back copper</li></ul>
+            </div>
+          </div>
+          <p class="ask"><small>Example prompt</small>Export Gerbers, drill files, BOM and <span class="nb">pick-and-place.</span></p>
         </li>
       </ol>
-      <p class="note">Standalone server binaries, <code>cargo-binstall</code>, optional skills for
-        Claude Code, Codex, Gemini CLI, Cursor and Antigravity, and other setups are in the full
-        <a href="https://github.com/Copperpour/Copperpour#installation">installation guide</a>.</p>
     </div>
   </section>
 
-  <section id="next">
-    <div class="wrap">
-      <h2>Next steps</h2>
-      <div class="next">
-        <a class="card" href="https://github.com/Copperpour/Copperpour/blob/main/docs/GETTING_STARTED.md">
-          <strong>Design your first board →</strong>
-          <span>From an empty project through schematic, layout, design review and manufacturing
-            files, with example prompts for each step.</span>
-        </a>
-        <a class="card" href="https://github.com/Copperpour/Copperpour/blob/main/tool-directory.md">
-          <strong>Browse the tools →</strong>
-          <span>Every tool and toolset Copperpour gives your assistant.</span>
-        </a>
-        <a class="card" href="https://github.com/Copperpour/Copperpour">
-          <strong>Source and issues →</strong>
-          <span>Report bugs, ask questions and contribute on GitHub.</span>
-        </a>
+  <section id="install" aria-labelledby="install-h">
+    <div class="wrap band">
+      <h2 id="install-h">Install</h2>
+      <p class="intro" data-js hidden>Requires KiCad 10 or 11 and an MCP client. Pick your system, KiCad version and client to see your steps.</p>
+      <p class="intro nojs">Requires KiCad 10 or 11 and an MCP client. Follow Path A for Claude Desktop, or Path B for other clients, not both.</p>
+
+      <div class="route">
+        <svg class="trace" aria-hidden="true"><path pathLength="1"/></svg>
+        <form class="picker" aria-label="Install options" autocomplete="off">
+          <fieldset>
+            <legend>Operating system</legend>
+            <div class="opts">
+              <label class="opt"><input type="radio" name="os" value="windows">Windows</label>
+              <label class="opt"><input type="radio" name="os" value="macos">macOS</label>
+              <label class="opt"><input type="radio" name="os" value="linux">Linux</label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>KiCad version</legend>
+            <div class="opts many">
+              <label class="opt"><input type="radio" name="kicad" value="10" checked>KiCad 10</label>
+              <label class="opt"><input type="radio" name="kicad" value="11">KiCad 11</label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>AI client</legend>
+            <div class="opts many">
+              <label class="opt"><input type="radio" name="client" value="desktop" checked>Claude Desktop</label>
+              <label class="opt"><input type="radio" name="client" value="code">Claude Code</label>
+              <label class="opt"><input type="radio" name="client" value="codex">Codex</label>
+              <label class="opt"><input type="radio" name="client" value="cursor">Cursor</label>
+              <label class="opt"><input type="radio" name="client" value="antigravity">Antigravity</label>
+              <label class="opt"><input type="radio" name="client" value="gemini">Gemini CLI</label>
+              <label class="opt"><input type="radio" name="client" value="other">Other clients</label>
+            </div>
+          </fieldset>
+          <p class="sr" role="status"></p>
+        </form>
+
+        <div>
+          <!-- Without JavaScript every variant shows, each under its own label. -->
+          <p class="note k11" data-kicad-only="11" hidden>KiCad 11 needs Copperpour 0.22.0 or newer and the <code>11.0</code> plugin folder. KiCad 11.0.0 is unreleased; tested by hand on 11.0.0-rc1 on Linux.</p>
+
+          <div data-client-only="desktop">
+            <h3 class="path nojs">Path A: Claude Desktop</h3>
+            <ol class="steps" role="list">
+              <li>
+                <h3>Install the Claude Desktop extension</h3>
+                <p data-os-only="windows"><a class="dl" href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-windows-x86_64.mcpb">Download Windows extension (.mcpb)</a> <span class="note">x86_64</span></p>
+                <p data-os-only="macos"><a class="dl" href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-macos-universal.mcpb">Download macOS extension (.mcpb)</a> <span class="note">Apple Silicon and Intel</span></p>
+                <div data-os-only="linux">
+                  <p><a class="dl" href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-x86_64.mcpb">Download Linux x86_64 (.mcpb)</a>
+                    <a class="dl" href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-aarch64.mcpb">Download Linux aarch64 (.mcpb)</a></p>
+                  <p class="note">Linux builds are beta or community; if <code>.mcpb</code> fails, see <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md#linux-notes">Linux notes</a>.</p>
+                </div>
+                <p>In Claude Desktop, open <strong>Settings → Extensions → Advanced settings → Install Extension…</strong> and choose the file<span data-os-only="windows macos">, or double-click it</span>.</p>
+                <p class="note">The extension bundles Copperpour, so skip the KiCad plugin. See the <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md">extension guide</a>.</p>
+              </li>
+              <li>
+                <h3>Turn on the KiCad API</h3>
+                <p>In KiCad, open <strong>Preferences → Plugins → Enable KiCad API</strong>. PCB tools need the board open; schematics and exports do not.</p>
+              </li>
+            </ol>
+          </div>
+
+          <div data-client-only="code codex cursor antigravity gemini other">
+            <h3 class="path nojs">Path B: KiCad plugin or CLI binary (other clients)</h3>
+            <ol class="steps" role="list">
+              <li>
+                <h3>Install Copperpour</h3>
+                <p>In KiCad, open <strong>Plugin and Content Manager</strong>, find <strong>Copperpour</strong> on the <strong>Plugins</strong> tab, select <strong>Install</strong>, then <strong>Apply Pending Changes</strong>, and restart KiCad. Turn on <strong>Preferences → Plugins → Enable KiCad API</strong>.</p>
+                <p class="note zip">Not listed yet? Download and choose <strong>Install from File</strong>:
+                  <span data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-windows.zip">Windows (.zip)</a></span>
+                  <span data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-macos.zip">macOS (.zip)</a> (Apple Silicon and Intel)</span>
+                  <span data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Linux (.zip)</a> (x86_64 and aarch64)</span></p>
+                <div data-os-only="macos linux">
+                  <p class="label nojs">macOS and Linux</p>
+                  <p class="note">Or install on <code>PATH</code> instead (install only one to avoid duplicates):</p>
+                  <div class="cmd"><pre>brew install copperpour/tap/<wbr>copperpour</pre></div>
+                </div>
+                <div data-os-only="windows">
+                  <p class="label nojs">Windows</p>
+                  <p class="note">Or install on <code>PATH</code> if you have <code>cargo-binstall</code> (install only one to avoid duplicates):</p>
+                  <div class="cmd"><pre>cargo binstall <span class="nb">--git</span> https://github.com/<wbr>Copperpour/<wbr>Copperpour copperpour</pre></div>
+                </div>
+              </li>
+              <li>
+                <h3>Connect your AI client</h3>
+                <div data-client-only="code codex cursor antigravity">
+                  <p class="label nojs">Claude Code, Codex, Cursor and Antigravity</p>
+                  <p>Open <strong>Copperpour Settings</strong> from PCB Editor (or run <code>copperpour settings</code>). Under <strong>AI clients</strong>, select <strong>Connect a client</strong>, pick yours, select <strong>Connect</strong>, and restart it.</p>
+                  <details>
+                    <summary>Manual configuration or conflict resolution</summary>
+                    <div>
+                      <p>If Settings shows <strong>Needs attention</strong>, select <strong>Reconnect</strong> or follow <a href="https://github.com/Copperpour/Copperpour#step-2-register-the-mcp-server">README Step 2</a>. To register by hand:</p>
+                      <div data-client-only="code">
+                        <p class="label nojs">Claude Code</p>
+                        <p>User profile CLI:</p>
+                        <div class="cmd"><pre>claude mcp add <span class="nb">--transport</span> stdio <span class="nb">--scope</span> user copperpour -- "<span data-path="shell">/path/to/copperpour</span>" <span class="nb">--client</span> claude <span class="nb">--stdio</span></pre></div>
+                        <p>Or project <code>.mcp.json</code>:</p>
+                        <div class="cmd" data-copy="Copy JSON config"><pre>{
+  "mcpServers": {
+    "copperpour": {
+      "command": "<span data-path="json">/path/to/copperpour</span>"
+    }
+  }
+}</pre></div>
+                      </div>
+                      <div data-client-only="codex">
+                        <p class="label nojs">Codex</p>
+                        <div class="cmd"><pre>codex mcp add copperpour -- "<span data-path="shell">/path/to/copperpour</span>" <span class="nb">--client</span> codex <span class="nb">--stdio</span></pre></div>
+                      </div>
+                      <div data-client-only="cursor">
+                        <p class="label nojs">Cursor</p>
+                        <p>Add to <code>~/.cursor/mcp.json</code>:</p>
+                        <div class="cmd" data-copy="Copy JSON config"><pre>{
+  "mcpServers": {
+    "copperpour": {
+      "command": "<span data-path="json">/path/to/copperpour</span>",
+      "args": <span class="nb">["--stdio"]</span>
+    }
+  }
+}</pre></div>
+                      </div>
+                      <div data-client-only="antigravity">
+                        <p class="label nojs">Antigravity</p>
+                        <div class="cmd"><pre>agy mcp add copperpour -- "<span data-path="shell">/path/to/copperpour</span>" <span class="nb">--stdio</span></pre></div>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <div data-client-only="gemini">
+                  <p class="label nojs">Gemini CLI</p>
+                  <p>Register with the CLI:</p>
+                  <div class="cmd"><pre>gemini mcp add <span class="nb">--scope</span> user copperpour "<span data-path="shell">/path/to/copperpour</span>" <span class="nb">-- --stdio</span></pre></div>
+                  <p>Or add to <code>~/.gemini/settings.json</code>:</p>
+                  <div class="cmd" data-copy="Copy JSON config"><pre>{
+  "mcpServers": {
+    "copperpour": {
+      "command": "<span data-path="json">/path/to/copperpour</span>",
+      "args": <span class="nb">["--stdio"]</span>
+    }
+  }
+}</pre></div>
+                  <p>Optional skills (or <code>copperpour init <span class="nb">--client</span> gemini</code> on <code>PATH</code>):</p>
+                  <div class="cmd"><pre>"<span data-path="shell">/path/to/copperpour</span>" init <span class="nb">--client</span> gemini</pre></div>
+                  <p class="note" data-os-only="windows">Windows PowerShell: put <code>&amp;</code> and a space before the quoted path.</p>
+                </div>
+
+                <div data-client-only="other">
+                  <p class="label nojs">Other clients</p>
+                  <p>Register a stdio server with the Copperpour binary and no arguments:</p>
+                  <div class="cmd" data-copy="Copy JSON config"><pre>{
+  "mcpServers": {
+    "copperpour": {
+      "command": "<span data-path="json">/path/to/copperpour</span>"
+    }
+  }
+}</pre></div>
+                </div>
+
+                <div data-os-only="windows">
+                  <p class="label nojs">Windows</p>
+                  <p class="note">PCM binary: <code class="long-path">C:\Users\&lt;YOU&gt;\Documents\KiCad\<span data-kicad>10.0</span>\<wbr>3rdparty\<wbr>plugins\<wbr>com_github_<wbr>copperpour_copperpour\<wbr>bin\copperpour.exe</code></p>
+                  <p class="note">Replace <code>&lt;YOU&gt;</code> with your user name. For <code>PATH</code> installs, use <code>where.exe copperpour</code>.</p>
+                </div>
+                <div data-os-only="macos">
+                  <p class="label nojs">macOS</p>
+                  <p class="note">PCM binary: <code class="long-path">~/Documents/KiCad/<span data-kicad>10.0</span>/<wbr>3rdparty/<wbr>plugins/<wbr>com_github_<wbr>copperpour_copperpour/<wbr>bin/copperpour</code></p>
+                </div>
+                <div data-os-only="linux">
+                  <p class="label nojs">Linux</p>
+                  <p class="note">PCM binary: <code class="long-path">~/.local/share/kicad/<span data-kicad>10.0</span>/<wbr>3rdparty/<wbr>plugins/<wbr>com_github_<wbr>copperpour_copperpour/<wbr>bin/copperpour</code></p>
+                </div>
+                <div data-os-only="macos linux">
+                  <p class="label nojs">macOS and Linux</p>
+                  <p class="note">Expand <code>~</code> if needed. For <code>PATH</code> installs, use <code>which copperpour</code>.</p>
+                </div>
+                <div class="nojs">
+                  <p class="label">KiCad 11</p>
+                  <p class="note">Needs Copperpour 0.22.0 or newer; replace <code>10.0</code> with <code>11.0</code> above. Tested on 11.0.0-rc1 on Linux.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <ol class="steps last" start="3" role="list">
+            <li>
+              <h3>Check that it works</h3>
+              <p>Ask your assistant a read-only prompt on an existing KiCad project:</p>
+              <div data-os-only="macos linux">
+                <p class="label nojs">macOS and Linux</p>
+                <div class="cmd" data-copy="Copy prompt"><pre>Show the project info for ~/kicad/myboard/myboard.kicad_pro.</pre></div>
+              </div>
+              <div data-os-only="windows">
+                <p class="label nojs">Windows</p>
+                <div class="cmd" data-copy="Copy prompt"><pre>Show the project info for C:\Users\&lt;YOU&gt;\Documents\KiCad\myboard\myboard.kicad_pro.</pre></div>
+              </div>
+              <p>If tools do not appear, ask for <code>get_installation_info</code> or see <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a>. Other setups are in the <a href="https://github.com/Copperpour/Copperpour#installation">installation guide</a>.</p>
+            </li>
+          </ol>
+        </div>
       </div>
+    </div>
+  </section>
+
+  <section id="faq" aria-labelledby="faq-h">
+    <div class="wrap band faq">
+      <h2 id="faq-h">Common questions</h2>
+      <div>
+        <div><h3>Can I sell boards designed with Copperpour?</h3><p>Yes. Hobbyists, freelancers and businesses using Copperpour in-house can ship and sell boards freely. <span class="nb">AGPL-3.0</span> applies only if you distribute Copperpour or offer a modified copy over a network.</p></div>
+        <div><h3>What works on KiCad 11?</h3><p>Core schematic, PCB and export tools work, plus live navigation, unsaved ERC and DRC, Gerber inspection and schematic import. Automated tests run on KiCad 10; see <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/KICAD_INTEGRATION.md#supported-kicad-versions">KiCad integration notes</a>.</p></div>
+        <div><h3>Do I need to install skills?</h3><p>No. Copperpour serves its KiCad guidance automatically over MCP; run <code class="nb">copperpour init</code> only for local skill files or Claude Code hooks.</p></div>
+        <p class="more">More in <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a> and <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CONFIGURATION.md">Configuration</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="next" class="band core" aria-labelledby="next-h">
+    <div class="wrap">
+      <h2 id="next-h">Next steps</h2>
+      <ul class="next" role="list">
+        <li><a href="https://github.com/Copperpour/Copperpour/blob/main/docs/GETTING_STARTED.md">Design your first board</a><p>Walkthrough to manufacturing files.</p></li>
+        <li><a href="https://github.com/Copperpour/Copperpour/blob/main/tool-directory.md">Browse the tool directory</a><p>Every schematic, PCB and export tool.</p></li>
+        <li><a href="https://github.com/Copperpour/Copperpour/blob/main/docs/RELIABILITY_CONTRACT.md">Reliability contract</a><p>Verified edits and failure recovery.</p></li>
+        <li><a href="https://github.com/Copperpour/Copperpour">GitHub repository</a><p>Source, issues and pull requests.</p></li>
+      </ul>
     </div>
   </section>
 </main>
 
-<footer>
+<footer class="core">
   <div class="wrap">
-    <p>Copperpour is free software under the
-      <a href="https://github.com/Copperpour/Copperpour/blob/main/LICENSE">AGPL-3.0</a>. It is the
-      community-maintained fork of Konnect, which went closed source in October 2026.</p>
-    <p>Copperpour is an independent project, not affiliated with KiCad or Anthropic.</p>
+    <div>
+      <p>Free software under <a href="https://github.com/Copperpour/Copperpour/blob/main/LICENSE">AGPL-3.0</a>. Community-maintained fork of Konnect, which went closed source in October 2026.</p>
+      <p>Independent project, not affiliated with KiCad or Anthropic.</p>
+    </div>
+    <p class="links">
+      <a href="https://github.com/Copperpour/Copperpour/releases">Releases</a>
+      <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a>
+      <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CONFIGURATION.md">Configuration</a>
+      <a href="https://github.com/Copperpour/Copperpour/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/Copperpour/Copperpour/blob/main/LICENSE">License</a>
+    </p>
   </div>
 </footer>
 
 <script>
 (() => {
-  document.documentElement.classList.add('js');
+  const $ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const form = document.querySelector('.picker');
+  const route = document.querySelector('.route');
+  const trace = route.querySelector('.trace path');
+  const status = document.querySelector('[role="status"]');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const serverPaths = {
     windows: 'C:\\Users\\<YOU>\\Documents\\KiCad\\10.0\\3rdparty\\plugins\\com_github_copperpour_copperpour\\bin\\copperpour.exe',
     macos: '~/Documents/KiCad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour',
     linux: '~/.local/share/kicad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour',
   };
-  // JSON wants backslashes escaped; the shell command does not.
-  const jsonPath = (os) => serverPaths[os].replace(/\\/g, '\\\\');
-  // The shell leaves `~` unexpanded inside the double quotes; $HOME expands there.
-  const shellPath = (os) => serverPaths[os].replace(/^~/, '$HOME');
+
+  // Before and after: arrow keys move in steps of 4, a drag moves freely.
+  const ba = document.querySelector('.ba');
+  const slider = ba.querySelector('input');
+  const follow = () => ba.style.setProperty('--p', `${slider.value}%`);
+  slider.addEventListener('input', follow);
+  slider.addEventListener('pointerdown', () => { slider.step = .1; });
+  slider.addEventListener('keydown', (e) => {
+    if (!/^(Arrow|Page|Home|End)/.test(e.key)) return;
+    slider.step = 4;
+    follow(); // the new step can round the value without an input event
+  });
 
   function guessOs() {
     const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent;
@@ -403,53 +785,103 @@
     return 'linux';
   }
 
-  const only = (attr, key) => {
-    document.querySelectorAll(`[${attr}]`).forEach((el) => {
-      el.hidden = !el.getAttribute(attr).split(' ').includes(key);
-    });
-  };
-
-  function select(group, key) {
-    document.querySelectorAll(`[role="tablist"][data-group="${group}"] [role="tab"]`).forEach((tab) => {
-      const on = tab.dataset.key === key;
-      tab.setAttribute('aria-selected', String(on));
-      tab.tabIndex = on ? 0 : -1;
-    });
-    if (group === 'client') only('data-client-only', key);
-    if (group === 'os') applyOs(key);
+  // Wrap long commands after a path separator, never inside a --flag or a short file name. Only adds
+  // <wbr> and spans, so the text that gets copied stays the same.
+  function soften(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    texts.forEach((text) => text.replaceWith(...text.data.split(/(--[a-z-]+)/).filter(Boolean).flatMap((part) => {
+      if (/^--[a-z]/.test(part)) return Object.assign(document.createElement('span'), { className: 'nb', textContent: part });
+      return part.match(/[^\\/]+[\\/]*|[\\/]+/g).flatMap((bit) => (bit.length > 24 ? bit.match(/[^_]+_*|_+/g) : [bit])).flatMap((bit, i) => (i ? [document.createElement('wbr'), bit] : [bit]));
+    })));
   }
 
-  function applyOs(os) {
-    document.querySelectorAll('[data-server-path]').forEach((el) => {
-      el.textContent = el.hasAttribute('data-shell') ? shellPath(os) : jsonPath(os);
+  function apply() {
+    const pick = Object.fromEntries(new FormData(form));
+    for (const group of ['os', 'kicad', 'client']) {
+      $(`[data-${group}-only]`).forEach((el) => {
+        el.hidden = !el.getAttribute(`data-${group}-only`).split(' ').includes(pick[group]);
+      });
+    }
+    $('[data-kicad]').forEach((el) => { el.textContent = `${pick.kicad}.0`; });
+    const path = serverPaths[pick.os].replace('10.0', `${pick.kicad}.0`);
+    $('[data-path]').forEach((el) => {
+      // JSON wants backslashes escaped. The shell leaves `~` unexpanded inside
+      // the double quotes; $HOME expands there.
+      el.textContent = el.dataset.path === 'json' ? path.replace(/\\/g, '\\\\') : path.replace(/^~/, '$HOME');
+      soften(el);
     });
-    only('data-os-only', os);
-    document.querySelectorAll('[data-os-only][data-sep]').forEach((el) => {
-      // Drop the leading ", " once only one OS is shown.
-      if (!el.hidden && el.firstChild.nodeType === Node.TEXT_NODE) {
-        el.firstChild.textContent = el.firstChild.textContent.replace(/^,\s*/, '');
+  }
+
+  // One copper trace: picked pads, then every visible step, with 45 degree corners.
+  function draw() {
+    const box = route.getBoundingClientRect();
+    const centre = (el, size) => {
+      const r = el.getBoundingClientRect();
+      return size ? [r.left + 20 - box.left, r.top + 13 - box.top] : [r.left + r.width / 2 - box.left, r.top + r.height / 2 - box.top];
+    };
+    const steps = $('.steps > li', route).filter((li) => li.offsetParent).map((li) => centre(li, true));
+    const [first, last] = [steps[0], steps[steps.length - 1]];
+    let d = `M${first}V${last[1]}`;
+    if (matchMedia('(min-width: 961px)').matches) {
+      const [os, kicad, client] = $(':checked', form).map((el) => centre(el));
+      const x = os[0] + 28;
+      const lane = x + 28;
+      const hop = (a, b) => `L${x} ${a[1] + 28}V${b[1] - 28}L${b}`;
+      // It leaves the last pad at a right angle to the way it came in.
+      d = `M${os}${hop(os, kicad)}${hop(kicad, client)}L${x - 4} ${client[1] + 24}H${x}L${lane} ${client[1] - 4}V${first[1] + 24}L${lane + 24} ${first[1]}H${first[0]}V${last[1]}`;
+    }
+    trace.setAttribute('d', d);
+  }
+
+  form.addEventListener('change', () => {
+    apply();
+    draw();
+    const [os, kicad, client] = $(':checked', form).map((el) => el.parentElement.textContent.trim());
+    status.textContent = `Showing install steps for ${os}, ${kicad}, and ${client}.`;
+    if (!calm.matches && trace.animate) {
+      trace.animate([{ strokeDasharray: '1 1', strokeDashoffset: 1 }, { strokeDasharray: '1 1', strokeDashoffset: 0 }], { duration: 450, easing: 'ease-out' });
+    }
+  });
+  form.addEventListener('submit', (e) => e.preventDefault());
+
+  // Safari ignores scroll-margin when a key moves the focus, which cuts the ring at the window's edge.
+  // Not after a press: a scroll between press and release would lose the click.
+  let keys = false;
+  for (const type of ['keydown', 'pointerdown']) document.addEventListener(type, () => { keys = type === 'keydown'; }, true);
+  form.addEventListener('focusin', (e) => { if (keys) e.target.scrollIntoView({ block: 'nearest' }); });
+
+  $('.cmd').forEach((cmd) => {
+    const button = document.createElement('button');
+    const name = cmd.dataset.copy || 'Copy command';
+    const say = (text, label) => { button.textContent = text; button.setAttribute('aria-label', label); };
+    let timer;
+    button.type = 'button';
+    say('Copy', name);
+    button.addEventListener('click', async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(cmd.querySelector('pre').textContent);
+        say('Copied', 'Copied');
+        status.textContent = 'Copied';
+        timer = setTimeout(say, 2000, 'Copy', name);
+      } catch {
+        getSelection().selectAllChildren(cmd.querySelector('pre'));
+        const failed = 'Copy failed. Text is selected; copy it manually.';
+        say('Copy failed. Text selected.', failed);
+        status.textContent = failed;
       }
     });
-  }
-
-  document.querySelectorAll('.picker-label').forEach((label) => { label.hidden = false; });
-  document.querySelectorAll('[role="tablist"]').forEach((list) => {
-    list.hidden = false;
-    const tabs = [...list.querySelectorAll('[role="tab"]')];
-    tabs.forEach((tab, i) => {
-      tab.addEventListener('click', () => select(list.dataset.group, tab.dataset.key));
-      tab.addEventListener('keydown', (e) => {
-        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-        if (!step) return;
-        const next = tabs[(i + step + tabs.length) % tabs.length];
-        next.focus();
-        select(list.dataset.group, next.dataset.key);
-      });
-    });
+    cmd.append(button);
   });
 
-  select('os', guessOs());
-  select('client', 'desktop');
+  $('[data-js]').forEach((el) => { el.hidden = false; });
+  form.querySelector(`[name="os"][value="${guessOs()}"]`).checked = true;
+  $('.cmd pre, .long-path').forEach(soften);
+  apply();
+  new ResizeObserver(draw).observe(route);
+  document.fonts.ready.then(draw);
 })();
 </script>
 </body>
