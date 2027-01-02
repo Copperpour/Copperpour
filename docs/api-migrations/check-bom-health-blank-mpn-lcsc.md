@@ -1,7 +1,7 @@
 ### `check_bom_health` counts blank MPN and LCSC as missing (patch release)
 
-A `U` reference whose `MPN` or `LCSC` property is empty or only whitespace now counts
-as having no part number, so `missing_mpn` and its finding can rise for such parts. The
+A `U` reference now counts as having no part number when neither `MPN` nor `LCSC` has a
+nonblank value, so `missing_mpn` and its finding can rise for such parts. The
 tool's description now says it checks missing values and footprints, and `U` references
 with no `MPN` or `LCSC`; it no longer claims stock, lifecycle or distributor checks,
 which it never performed.
