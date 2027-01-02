@@ -1848,6 +1848,12 @@ Delete a tuning profile from the `.kicad_pro`.
 `plan_blocked` while a netclass names it or when KiCad 11 has saved the profiles, `stale_target` when there is none of that name.
 Refuses while KiCad holds the board or the project.
 
+#### `list_net_chains`
+List KiCad 11 net chains from a saved `.kicad_sch` or `.kicad_pcb` (pass `schematic` or `board`, not both).
+Schematics report `name`, optional `from`/`to` terminal pins (`reference`, `pin`), `net_class`, `color` (`r`, `g`, `b`, `a`), and deduplicated `nets`; KiCad writes schematic chains only in the project's first top-level sheet, and a chainless sheet not proven to be that sheet via `.kicad_pro` adds a `note` naming it when known.
+Boards report `name`, deduplicated `nets` (resolving legacy numeric net codes against the board's net table), and up to two `terminal_pads` (`uuid`, resolved `reference` and `pad` when present), with `sources` and `source_evidence` provenance.
+Excludes unsaved editor changes, returns an empty list on KiCad 10 or chainless files, and changes nothing.
+
 ---
 
 ### `autorouting` · 6 tools

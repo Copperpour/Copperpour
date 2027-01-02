@@ -757,4 +757,34 @@ mod tests {
             "Schematic::from_source panicked on broken stderr pipe: {status}"
         );
     }
+
+    #[test]
+    fn schematic_overwrite_preserves_kicad11_net_chains_verbatim() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/net_chains_kicad11.kicad_sch");
+        let original = std::fs::read_to_string(&fixture).expect("read KiCad 11 fixture");
+        let start = original.find("\t(net_chain \"CHAIN_1\"").unwrap();
+        let end = original.find("\t(sheet_instances").unwrap();
+        let original_chains = &original[start..end];
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("net_chains_kicad11.kicad_sch");
+        std::fs::write(&path, &original).unwrap();
+
+        let mut sch = super::Schematic::load(&path).expect("load KiCad 11 fixture");
+        sch.symbols
+            .by_reference_mut("R1")
+            .expect("R1 present")
+            .set_value_str("4.7k");
+        sch.overwrite().expect("overwrite schematic");
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        // Pre-existing `late_tags` omits `embedded_fonts`, so compare the exact
+        // `(net_chain ...)` span rather than everything up to `(sheet_instances ...)`.
+        assert!(
+            saved.contains(original_chains),
+            "saved schematic did not preserve net_chain blocks verbatim"
+        );
+        assert_eq!(saved.matches("\t(net_chain ").count(), 2);
+    }
 }

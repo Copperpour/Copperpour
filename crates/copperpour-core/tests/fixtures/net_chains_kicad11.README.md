@@ -1,9 +1,11 @@
-# A KiCad 11 board with net chains
+# KiCad 11 schematic and board with net chains
 
-`net_chains_kicad11.kicad_pcb` is a board with two net chains, `CHAIN_1` and `CHAIN_2`.
-Each joins three nets through two series resistors (#1898).
+`net_chains_kicad11.kicad_pcb` and `net_chains_kicad11.kicad_sch` have two net chains,
+`CHAIN_1` and `CHAIN_2`. Each joins three nets through two series resistors (#1898).
 
 ## Provenance
+
+### Board (`net_chains_kicad11.kicad_pcb`)
 
 1. `test_drc_net_chain_tuning_profiles.kicad_pcb` and its project come from KiCad's
    source tree (`qa/data/pcbnew/drc_net_chain_tuning_profiles`, tag `11.0.0-rc1`,
@@ -15,7 +17,39 @@ The committed file is that output; nothing in it was edited by hand.
 
 SHA-256: `72011cbd9829ce39a7c4cce561b5019cee4f4a82e17d8a730948ddd0b766d236`
 
-## What KiCad reports
+### Schematic (`net_chains_kicad11.kicad_sch`)
+
+`test_drc_net_chain_tuning_profiles.kicad_sch` comes verbatim from KiCad's source tree
+(`qa/data/pcbnew/drc_net_chain_tuning_profiles`, tag `11.0.0-rc1`, GPL-3.0-or-later),
+saved by KiCad 10.99 in format 20260722. Nothing in it was edited by hand.
+
+`kicad-cli sch upgrade --force` of `kicad/kicad:11.0.0-rc1` was deliberately **not** run:
+in 11.0.0-rc1 it rewrites the file to format 20261130 and drops both `(net_chain ...)`
+blocks.
+
+SHA-256: `66f9ec9aa2d160f59a9bff2a62bd4ddc468eabea8b126ec44a961fbd74962745`
+
+## Schematic netlist oracle
+
+`kicad-cli sch export netlist --format kicadsexpr` of `kicad/kicad:11.0.0-rc1` (with the
+matching `test_drc_net_chain_tuning_profiles.kicad_pro` beside the schematic) exports:
+
+| Chain | `net_class` | `members` | `terminal_pins` |
+|---|---|---|---|
+| `CHAIN_1` | `CHAIN_NC_1` | `Net-(R1-Pad1)`, `Net-(R1-Pad2)`, `Net-(R2-Pad2)` | `U2`/`6`, `U1`/`6` |
+| `CHAIN_2` | `CHAIN_NC_2` | `Net-(R3-Pad1)`, `Net-(R3-Pad2)`, `Net-(R4-Pad2)` | `U3`/`6`, `U4`/`6` |
+
+## Board net chains
+
+`net_chains_kicad11.kicad_pcb` stores two `(net_chain ...)` entries inside `(net_chains
+...)`, with no `(terminal_pad ...)` entries:
+
+| Chain | `members` |
+|---|---|
+| `CHAIN_1` | `Net-(R1-Pad1)`, `Net-(R1-Pad2)`, `Net-(R2-Pad2)` |
+| `CHAIN_2` | `Net-(R3-Pad1)`, `Net-(R3-Pad2)`, `Net-(R4-Pad2)` |
+
+## What KiCad reports for custom rules
 
 Each row is one rule in the board's `.kicad_dru`, beside a probe rule whose assertion
 always fails: `(constraint assertion "1mm < 0mm")`. The command was

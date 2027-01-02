@@ -102,6 +102,8 @@ pub mod model_3d {
     }
 }
 #[cfg(test)]
+mod net_chains_tests;
+#[cfg(test)]
 mod own_at_children_tests;
 pub mod pcb_board {
     #[cfg(test)]

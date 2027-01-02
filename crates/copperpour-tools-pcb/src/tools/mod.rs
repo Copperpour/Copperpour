@@ -28,6 +28,7 @@ pub mod drc_severity;
 mod elliptical_outline_tests;
 mod export_layers;
 mod footprint_fields;
+mod net_chains;
 mod net_lengths;
 mod pad_nets;
 pub mod pcb_board;
