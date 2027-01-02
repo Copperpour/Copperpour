@@ -84,10 +84,11 @@ pub(super) fn tool() -> ToolDef {
          copy_routing is false, the reference's tracks, arcs and vias inside the area KiCad's \
          Generate Placement Rule Areas would draw around it are copied the same way onto each \
          target, on the nets the matched pads give them there, replacing the routing inside the \
-         target's area; on a live board a copy that would touch copper of another net that stays \
-         is refused unless allow_copper_conflicts, listed in the refusal's top-level copper_check \
-         or, in any other live reply, in routing.copper_check. Uses one live \
-         KiCad update and one undo step after set_component_placements' copper check when \
+         target's area; on a live board a copy that would touch copper of another net \
+         that stays, or a pad with no net that stays if the copy has a net, is refused \
+         unless allow_copper_conflicts, listed in the refusal's top-level copper_check \
+         or, in any other live reply, in routing.copper_check. Uses one live KiCad update \
+         and one undo step after set_component_placements' copper check when \
          reachable; otherwise edits a closed board file once with revision checks. The \
          closed-file path cannot run the check and reports copper_check.status not_run. Zones \
          are not copied.",
@@ -1571,10 +1572,11 @@ fn routing_report(routing: &[TargetRouting]) -> Value {
     })
 }
 
-/// Test `copies` against the copper of other nets that stays: not the routing
-/// in `removed`, nor the pads of the footprints that move with the copies. On
-/// commit KiCad gives connected copper one net, so a copy that touches a
-/// track, arc or via of another net can move it onto its own (#2154).
+/// Test `copies` against the copper of other nets, and the pads with no net,
+/// that stay: not the routing in `removed`, nor the pads of the footprints that
+/// move with the copies. On commit KiCad gives connected copper one net, so a
+/// copy that touches a track, arc or via of another net can move it onto its
+/// own (#2154); a pad with no net stays shorted (#2197).
 fn check_copies(
     client: &KiCadIpcClient,
     document: &kiapi::common::types::DocumentSpecifier,
@@ -1779,7 +1781,7 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                 && !options.dry_run
                 && !options.allow_copper_conflicts
             {
-                let message = format!(
+                let mut message = format!(
                     "{OPERATION} refused: {}. Nothing was moved. A copy that touches copper of \
                      another net shorts it, and KiCad can hide that by moving one of them to the \
                      other's net. Remove or reroute that copper first, pass copy_routing: false, \
@@ -1787,6 +1789,14 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                      next.",
                     listed_reasons(&contacts.conflict_reasons())
                 );
+                // Giving the pad the net first is no way on here: a net of the
+                // target with a pad off the target refuses the layout.
+                if contacts.touches_no_net() {
+                    message.push_str(
+                        " A pad with no net is shorted too: move its footprint first, or apply \
+                         anyway and then give the pad the copy's net with set_pad_net.",
+                    );
+                }
                 return Ok(Live::Refused(conflicts_result(
                     OPERATION, message, contacts,
                 )));
@@ -1836,9 +1846,10 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
             }
             if let Some(contacts) = contacts.filter(|check| check.has_conflicts()) {
                 warnings.push(format!(
-                    "The copies touch copper of another net, listed in routing.copper_check, and \
-                     KiCad can have moved that copper to the copy's net: {}. Remove or reroute it \
-                     next, and check its net.",
+                    "The copies touch copper of another net or a pad with no net, listed in \
+                     routing.copper_check, and KiCad can have moved tracks, arcs and vias among it \
+                     to the copy's net: {}. Remove or reroute it next, or give the pad the copy's \
+                     net with set_pad_net, and check its net.",
                     listed_reasons(&contacts.conflict_reasons())
                 ));
             }

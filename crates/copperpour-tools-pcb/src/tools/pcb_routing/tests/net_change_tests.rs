@@ -1,7 +1,7 @@
 //! A track or via that KiCad joins to copper of another net must not leave
 //! any copper on another net (#2154). On commit KiCad gives connected copper
 //! one net; the double does so by hand, at each commit that publishes.
-use super::traces::route_pad_to_pad_tests::{hand_built_copper_reads, moved_r1};
+use super::traces::route_pad_to_pad_tests::{footprint_on, hand_built_copper_reads, moved_r1};
 use crate::tools::pcb_board::board_mock::{ItemStore, item_kiid, spawn_kicad_holding_items};
 use copperpour_ipc::builders::{any_is, build_track, build_via, net, pack_any};
 use copperpour_ipc::proto::kiapi;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 /// A GND via, a GND track, a track with no net, and the VCC via `move_via`
-/// moves.
+/// moves. [`board_items`] also has N1, whose one pad has no net.
 const OTHER_VIA: &str = "other-via";
 const OTHER_TRACK: &str = "other-track";
 const NO_NET_TRACK: &str = "no-net-track";
@@ -38,6 +38,7 @@ fn board_items() -> Vec<prost_types::Any> {
         track(OTHER_TRACK, "GND", 2, 80.0),
         track(NO_NET_TRACK, "", 0, 50.0),
         via(MOVED_VIA, "VCC", 1, 60.0),
+        footprint_on(None, "N1", (30.0, 80.0), &[("1", 30.0, 80.0)]),
     ]);
     items
 }
@@ -314,9 +315,57 @@ async fn a_track_onto_copper_of_another_net_is_refused_before_writing() {
             "{tool}"
         );
         assert_eq!(body["copper_check"]["conflict_count"], 1, "{tool}: {body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(!message.contains("set_pad_net"), "{tool}: {message}");
         assert_eq!((held, creates), (board_items(), 0), "{tool}");
 
         let (is_error, body, ..) = call(tool, with_nets(onto(52.0)), &[], 0).await;
         assert!(!is_error, "{tool}: {body}");
     }
+}
+
+/// KiCad never gives a pad with no net the track's, so the short stays: the
+/// track is refused before KiCad is sent anything, naming the pad and the ways
+/// to connect it (#2197). A track with no net shorts no such pad, and a refusal
+/// names it as such.
+#[tokio::test]
+async fn a_track_onto_a_pad_with_no_net_is_refused_before_writing() {
+    let onto = |x: f64, nets: Value| {
+        let mut arguments = json!({ "layer": "F.Cu", "x1": x, "y1": 70.0, "x2": x, "y2": 80.0 });
+        let fields = arguments.as_object_mut().unwrap();
+        fields.extend(nets.as_object().unwrap().clone());
+        arguments
+    };
+    let pair = json!({ "net_pos": "VCC", "net_neg": "GND" });
+    for (tool, nets, named) in [
+        ("route_trace", json!({ "net_name": "VCC" }), &["VCC"][..]),
+        ("route_differential_pair", pair, &["VCC", "GND"]),
+    ] {
+        let (is_error, body, held, creates) = call(tool, onto(30.0, nets), &[], 0).await;
+
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{tool}: {body}");
+        let reasons: Vec<String> = named
+            .iter()
+            .map(|net| format!("track (track on {net}) touches N1 pad 1 (no net) on F.Cu"))
+            .collect();
+        assert_eq!(body["error"]["reasons"], json!(reasons), "{tool}");
+        let message = body["message"].as_str().unwrap();
+        for way_on in [
+            "set_pad_net",
+            "apply_copper and allow_copper_conflicts: true",
+        ] {
+            assert!(message.contains(way_on), "{tool}: {message}");
+        }
+        assert_eq!((held, creates), (board_items(), 0), "{tool}");
+    }
+
+    let no_net = json!({ "net_name": "" });
+    let (is_error, body, ..) = call("route_trace", onto(30.0, no_net.clone()), &[], 0).await;
+    assert!(!is_error, "{body}");
+    let (_, body, ..) = call("route_trace", onto(82.0, no_net), &[], 0).await;
+    assert_eq!(
+        body["error"]["reasons"],
+        json!(["track (track on no net) touches track other-track (GND) on F.Cu"])
+    );
 }

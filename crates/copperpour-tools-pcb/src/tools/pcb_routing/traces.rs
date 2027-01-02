@@ -387,9 +387,10 @@ fn planned_track(
     )
 }
 
-/// The refusal for planned tracks that touch copper of another net, `None`
-/// when they touch none. Copper with no net is not refused: a track may end
-/// on it. Nothing was sent to KiCad but reads (#2154).
+/// The refusal for planned tracks that touch copper of another net or a pad
+/// with no net, `None` when they touch none. A via, track or arc with no net is
+/// not refused: a track may end on it. Nothing was sent to KiCad but reads
+/// (#2154, #2197).
 fn other_net_refusal(
     c: &copperpour_ipc::client::KiCadIpcClient,
     document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
@@ -403,12 +404,19 @@ fn other_net_refusal(
     if !check.has_conflicts() {
         return Ok(None);
     }
-    let message = format!(
+    let mut message = format!(
         "{operation} refused: {}. Nothing was written. Copper of two nets that touch is one \
          short, and KiCad can hide it by moving one of them to the other's net. Draw a path \
          clear of that copper, or remove it first.",
         listed_reasons(&check.conflict_reasons())
     );
+    if check.touches_no_net() {
+        message.push_str(
+            " A pad with no net is shorted too: to connect it, give it the track's net first \
+             with set_pad_net, or draw the track with apply_copper and allow_copper_conflicts: \
+             true, which leaves the short until the pad has that net.",
+        );
+    }
     Ok(Some(conflicts_result(operation, message, &check)))
 }
 

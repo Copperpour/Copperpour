@@ -28,6 +28,17 @@ pub(in crate::tools::pcb_routing) fn footprint(
     at: (f64, f64),
     pads: &[(&str, f64, f64)],
 ) -> prost_types::Any {
+    let vcc = copperpour_ipc::builders::net("VCC", 1);
+    footprint_on(Some(vcc), reference, at, pads)
+}
+
+/// As [`footprint`], with its pads on `net`.
+pub(in crate::tools::pcb_routing) fn footprint_on(
+    net: Option<kiapi::board::types::Net>,
+    reference: &str,
+    at: (f64, f64),
+    pads: &[(&str, f64, f64)],
+) -> prost_types::Any {
     let items = pads
         .iter()
         .map(|(number, x, y)| {
@@ -38,7 +49,7 @@ pub(in crate::tools::pcb_routing) fn footprint(
                     }),
                     number: number.to_string(),
                     position: Some(copperpour_ipc::builders::vec2(*x, *y)),
-                    net: Some(copperpour_ipc::builders::net("VCC", 1)),
+                    net: net.clone(),
                     pad_stack: Some(kiapi::board::types::PadStack {
                         layers: vec![kiapi::board::types::BoardLayer::BlFCu as i32],
                         ..Default::default()

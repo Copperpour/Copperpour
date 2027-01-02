@@ -2465,6 +2465,8 @@ async fn a_copy_that_would_touch_another_net_is_refused_unless_allowed() {
     assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
     let reasons = body["error"]["reasons"].as_array().unwrap();
     assert_eq!(reasons.len(), 1, "{body:#}");
+    let message = body["message"].as_str().unwrap();
+    assert!(!message.contains("set_pad_net"), "{message}");
     let reason = reasons[0].as_str().unwrap();
     assert!(
         reason.contains("(track on /Channel 3/OUT) touches track stays (VCC) on B.Cu"),
@@ -2485,12 +2487,10 @@ async fn a_copy_that_would_touch_another_net_is_refused_unless_allowed() {
     assert_eq!(added(&before.0, &kicad.routing()), expected_copies());
 }
 
-/// R10 lies where a copy goes until the layout moves it to its own place, so
-/// its pads are no copper that stays, and the layout goes ahead.
-#[tokio::test]
-async fn a_footprint_the_layout_moves_off_a_copy_is_no_conflict() {
+/// Lay the first pad of `reference` where a copy goes, as [`ON_A_COPY`], on no
+/// net when `netless`.
+fn lay_on_a_copy(kicad: &Kicad, reference: &str, netless: bool) {
     use kiapi::board::types::{FootprintInstance, Pad};
-    let kicad = Kicad::routed(ROUTED, |_| {}, as_kicad).await;
     let on_a_copy = Some(kiapi::common::types::Kiid {
         value: ON_A_COPY.to_string(),
     });
@@ -2501,7 +2501,7 @@ async fn a_footprint_the_layout_moves_off_a_copy_is_no_conflict() {
         }
         let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
         let field = footprint.reference_field.clone().unwrap();
-        if field.text.unwrap().text.unwrap().text != "R10" {
+        if field.text.unwrap().text.unwrap().text != reference {
             continue;
         }
         footprint.id = on_a_copy.clone();
@@ -2512,11 +2512,22 @@ async fn a_footprint_the_layout_moves_off_a_copy_is_no_conflict() {
             x_nm: 139_550_000,
             y_nm: 96_850_000,
         });
+        if netless {
+            pad.net = None;
+        }
         pads[0] = pack_any(&pad, "kiapi.board.types.Pad");
         *item = pack_any(&footprint, "kiapi.board.types.FootprintInstance");
         lying += 1;
     }
     assert_eq!(lying, 1);
+}
+
+/// R10 lies where a copy goes until the layout moves it to its own place, so
+/// its pads are no copper that stays, and the layout goes ahead.
+#[tokio::test]
+async fn a_footprint_the_layout_moves_off_a_copy_is_no_conflict() {
+    let kicad = Kicad::routed(ROUTED, |_| {}, as_kicad).await;
+    lay_on_a_copy(&kicad, "R10", false);
     let before = kicad.routing();
 
     let arguments = json!({ "anchor_reference": "R1" });
@@ -2528,4 +2539,37 @@ async fn a_footprint_the_layout_moves_off_a_copy_is_no_conflict() {
         "{body:#}"
     );
     assert_eq!(added(&before, &kicad.routing()), expected_copies());
+}
+
+/// R14 is on no placement, so it stays, and its pad with no net lies where
+/// copies go. KiCad would leave it shorted, so the layout is refused with the
+/// pad named unless `allow_copper_conflicts` (#2197).
+#[tokio::test]
+async fn a_copy_that_would_touch_a_pad_with_no_net_is_refused_unless_allowed() {
+    let kicad = Kicad::routed(ROUTED, |_| {}, as_kicad).await;
+    lay_on_a_copy(&kicad, "R14", true);
+    let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+    let before = (kicad.routing(), kicad.held());
+
+    let arguments = json!({ "anchor_reference": "R1" });
+    let (is_error, body) = call_with(&kicad.handler, &kicad.board, arguments).await;
+
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    let reasons = reasons(&body);
+    for kind in ["track", "via"] {
+        let touching = format!("({kind} on /Channel 2/OUT) touches R14 pad 1 (no net) on F.Cu");
+        assert!(reasons.iter().any(|r| r.contains(&touching)), "{body:#}");
+    }
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("set_pad_net"), "{message}");
+    assert!(reporter.captured().is_empty(), "{body:#}");
+    assert_eq!((kicad.routing(), kicad.held()), before);
+
+    let arguments = json!({ "anchor_reference": "R1", "allow_copper_conflicts": true });
+    let (is_error, body) = call_with(&kicad.handler, &kicad.board, arguments).await;
+    assert!(!is_error, "{body:#}");
+    let warning = body["warning"].as_str().unwrap();
+    assert!(warning.contains(&reasons[0]), "{warning}");
+    assert_eq!(added(&before.0, &kicad.routing()), expected_copies());
 }
