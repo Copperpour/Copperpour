@@ -4700,6 +4700,8 @@ mod tests {
         };
         let refusal = body(&board_state_refusal(&ambiguous, &board, OPERATION).unwrap());
         assert_eq!(refusal["error"]["kind"], "plan_blocked", "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains("project.kicad_pcb"), "{message}");
         for reason in [
             UnreachableReason::NotConfigured,
             UnreachableReason::NoListener,
