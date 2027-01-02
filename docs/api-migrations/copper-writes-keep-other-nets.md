@@ -23,6 +23,8 @@ track that would touch a pad, via, track or arc of another net is refused with
 track or arc that has no net is not refused; contact of a track on a net with a pad that
 has no net is refused in this release. Draw a path clear of the named copper, or remove
 it first. To write anyway, use `apply_copper` with `allow_copper_conflicts: true`.
+`add_via`, `move_via` and `plan_bga_fanout` with `apply: true` test their copper before
+writing in the same way (issue #2210).
 
 `repeat_layout` tests the routing it copies against the copper that stays, unless
 `copy_routing` is false. A copy that would touch copper of another net is refused with

@@ -2,16 +2,35 @@
 
 use super::routing_preflight;
 use super::routing_zone_refill;
-use super::traces::{NEW_COPPER_UNDONE, written};
+use super::traces::{NEW_COPPER_UNDONE, other_net_refusal, written};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::pcb_copper_check::PlannedCopper;
 use crate::tools::{
     BoardBinding, ToolContext, get_path, invalid_arg, require_f64, require_str,
     with_bound_board_ipc_classified,
 };
 use copperpour_ipc::PreflightRefusal;
+use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use serde_json::json;
+
+/// A through via as the copper check tests it, rounded as `build_via` does.
+pub(crate) fn planned_via(
+    item: &str,
+    (x, y): (f64, f64),
+    pad_size_mm: f64,
+    net: &str,
+) -> PlannedCopper {
+    let nm = copperpour_ipc::builders::mm_to_nm;
+    PlannedCopper::via(
+        item.to_string(),
+        (nm(x), nm(y)),
+        nm(pad_size_mm),
+        (BoardLayer::BlFCu, BoardLayer::BlBCu),
+        net,
+    )
+}
 
 pub(super) async fn handle_add_via(
     args: &serde_json::Value,
@@ -60,6 +79,10 @@ pub(super) async fn handle_add_via(
     let net_ipc = net_name.clone();
     let placement = ipc!(ctx, args, |c, document| {
         if let Some(refusal) = routing_preflight(c, &document, None, &[("net_name", &net_ipc)])? {
+            return Ok(Err(refusal));
+        }
+        let planned = [planned_via("via", (x, y), pad_size, &net_ipc)];
+        if let Some(refusal) = other_net_refusal(c, &document, "add_via", &planned)? {
             return Ok(Err(refusal));
         }
         c.add_via_verified_in(document, &net_ipc, x, y, drill, pad_size)
@@ -201,8 +224,19 @@ pub(super) async fn handle_move_via(
     };
     let board_ipc = board.clone();
     let uuid_ipc = uuid.clone();
-    let outcome = ipc!(ctx, args, |c| {
-        match c.move_via_verified(&board_ipc, &uuid_ipc, x, y) {
+    let outcome = ipc!(ctx, args, |c, document| {
+        let checked_move = || {
+            if let Some(mut via) = c.find_via_in(document.clone(), &uuid_ipc)? {
+                via.position = Some(copperpour_ipc::builders::vec2(x, y));
+                let moved = copperpour_ipc::builders::pack_any(&via, "kiapi.board.types.Via");
+                let planned = PlannedCopper::from_message("via".to_string(), &moved)?;
+                if let Some(refusal) = other_net_refusal(c, &document, "move_via", &planned)? {
+                    return Ok(Err(refusal));
+                }
+            }
+            c.move_via_verified(&board_ipc, &uuid_ipc, x, y).map(Ok)
+        };
+        match checked_move() {
             // Readback after an acknowledged update names the short command.
             // Transport errors name the full protobuf command instead.
             Err(error)
@@ -217,7 +251,8 @@ pub(super) async fn handle_move_via(
         }
     });
     let outcome = match outcome {
-        Ok(outcome) => outcome,
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(refusal)) => return Ok(refusal),
         Err(error) => {
             return Ok(match copperpour_ipc::IpcFailure::from_error(error) {
                 copperpour_ipc::IpcFailure::Preflight(refusal) => {
