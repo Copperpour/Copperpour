@@ -1119,8 +1119,11 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `replace_board_outline`
 Replace the board's own Edge.Cuts shapes with contours of lines and arcs (`start`, `mid`, `end` in mm), outlines and cut-outs alike, each closed by itself or by footprints' Edge.Cuts lines and arcs its end meets, as a card edge's; each contour lists the references of the footprints that close it.
+`dxf` takes the place of `contours`: `LINE`, `ARC`, `CIRCLE` and `LWPOLYLINE` entities of an ASCII DXF file, from one `layer` or all of model space, in the unit of its `$INSUNITS` or, when it gives none, of `units`.
+Ends within `join_tolerance_mm` (0.01) are joined, `origin` places the drawing, and the reply's `dxf` gives the units and `largest_gap_closed_mm`.
+Any other entity there is refused by type and count, and so is an end that two others meet; a DXF file that cannot be read is `file_not_found`.
 The default dry run lists what would go and returns a `plan_revision`; apply takes it as `expected_plan_revision`.
-Refuses, before writing, a joint whose points differ, a line or arc of 0.001 mm or less, primitives that cross or touch other than at their shared joint, and any plan while a footprint's Edge.Cuts cannot be placed.
+Refuses, before writing, a joint of `contours` whose points differ, a line or arc of 0.001 mm or less, primitives that cross or touch other than at their shared joint, and any plan while a footprint's Edge.Cuts cannot be placed.
 One KiCad commit on a live board, else the saved file; read back either way.
 Arcs are written the way KiCad stores them, so `start` and `end` may read back swapped and `mid` may be the arc's halfway point.
 With no pending commit, a busy or not-ready live editor blocks the plan or write as `plan_blocked`.
