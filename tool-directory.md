@@ -2470,7 +2470,7 @@ Returns `invalid_argument` if `project_dir` is blank, and otherwise `plan_blocke
 ## Design Review
 
 ### `design_review` · 6 tools
-**Purpose:** AI-powered design audits: decoupling, connections, power rails, DFM, BOM health.
+**Purpose:** AI-powered design audits: decoupling, connections, power rails, test points, DFM, BOM health.
 **Source:** [`crates/copperpour-tools-design/src/tools/design_review.rs`](crates/copperpour-tools-design/src/tools/design_review.rs)
 
 #### `audit_decoupling`
@@ -2490,6 +2490,18 @@ Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet 
 Check power rail integrity: missing bulk capacitance, no test points, missing regulator output caps.
 Reports the primary name of each rail.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance and pools only global rails across sheets.
+
+#### `audit_test_points`
+Report which nets that board bring-up needs have a test point on the saved board, which have none, and the side (`F.Cu`, `B.Cu`) each test point can be probed from.
+Required nets are those `groups` recognise and those in `nets`, names or `*` and `?` patterns; `required_by` gives the pin or name behind each.
+`power` is a net with a power input or output pin, or with a name, or a pin without a telling type whose name, starts like a rail's (`+5V`, `1V8`, `P3V3`, `VCC`, `VDD`, `VIN`, `VBAT`, `VBUS`, `VSYS`); ground, signals of a rail such as `5V_EN` or `VBUS_DET`, and a converter's switch node are left out.
+`reset` and `debug` (SWD, JTAG, UPDI) go by the usual words for them, such as `NRST`, `SWDIO` or `TCK`, in a pin's name or the net's; a flash memory's reset on a data pin (`~{HOLD}/~{RESET}/IO3`) is left out.
+A net named as ground, a UART or ISP line, and any other critical net that neither its pins nor its name show, is required only when named; a name that fits no connected net is refused.
+Test points are found by reference (`TP*`), by footprint name (KiCad's test points, pin headers and sockets, IDC headers, Tag-Connect pads) or by KiCad's test point pad property; `reference_patterns` and `footprint_patterns` each replace their default, and `field_patterns` adds footprints by a field.
+A pad counts only where its copper is on an outer layer and that side's solder mask is open, as in KiCad's IPC-D-356 export; the others on the net are `unreachable`.
+Do Not Populate makes no difference.
+`status` is `missing`, `covered`, or `incomplete` when none is missing but `coverage.not_checked` names pads that could not be read, or, among nets without a test point, those whose pads lack pin types and those with a reset or debug pin that has another use too (`~{RESET}/PB5`), or a group that recognised no net.
+Does not check room for a probe, whether copper joins the test point to its net (`run_drc` lists what is unrouted), or whether the board's nets match the schematic.
 
 #### `audit_manufacturing`
 Basic DFM checks on the saved `.kicad_pcb`: checks whether `Edge.Cuts` appears in the saved board text (does not verify a drawn outline), reports front/back (`F.Cu`/`B.Cu`) footprint counts and adds an `info` finding when both sides have footprints, warns when two footprints with a readable `Reference` property and placement have anchors less than 1 mm apart (including opposite sides; does not inspect silkscreen geometry), and compares the minimum track width rule in the same-stem `.kicad_pro` (not routed track widths) against the selected fab profile's limit; once the board is read, `diagnostics` says when that comparison did not run.
