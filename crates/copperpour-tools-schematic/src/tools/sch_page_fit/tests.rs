@@ -2,6 +2,7 @@ use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{body_of, read_fixture, served_call};
 use crate::tools::{ServerConfig, sch_analysis::legacy_overlaps};
+use copperpour_sexp::text_bounds::PinTextRole;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 const TOOL: &str = "check_schematic_page_fit";
@@ -1057,27 +1058,35 @@ async fn a_hierarchical_flag_can_overflow_even_when_its_text_is_unmeasured() {
 }
 
 #[tokio::test]
-async fn a_nonnative_overbar_offset_is_not_silently_checked_with_default_metrics() {
+async fn a_nonnative_overbar_offset_is_measured_against_the_frame() {
     let sheet = Sheet::new(COVERAGE).await;
     sheet
         .setup(
             "add_schematic_net_label",
             json!({
-                "net": "~{SIGNAL}", "x": 50.8, "y": 30.48
+                "net": "~{SIGNAL}", "x": 50.8, "y": 14.0
             }),
         )
         .await;
-    assert_complete(&sheet.report().await, 5, true);
+    let at_default = sheet.report().await;
+    assert_eq!(at_default["fits"], false, "{at_default}");
+    assert_eq!(at_default["unmeasured"], json!([]), "{at_default}");
+    let default_top = at_default["findings"][0]["frame_overflow_mm"]["top"]
+        .as_f64()
+        .unwrap();
+    // KiCad 10.0.9 SVG: ~{SIGNAL} at (50.8, 14.0) reaches y = 11.7885 at 1.23
+    // and y = 10.8106 at 2.0 (top frame at 12.0).
+    near(&json!(default_top), 0.2115);
     fs::write(
         sheet.path.with_extension("kicad_pro"),
         json!({"schematic":{"drawing":{"overbar_offset_ratio": 2.0}}}).to_string(),
     )
     .unwrap();
     let body = sheet.report().await;
-    assert_eq!(body["fits"], Value::Null);
-    let rows = body["unmeasured"].as_array().unwrap();
+    assert_complete(&body, 5, false);
+    let rows = body["findings"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{body}");
-    assert_eq!(rows[0]["reason"], "project_overbar_offset_not_measured");
+    near(&rows[0]["frame_overflow_mm"]["top"], 1.1894);
 }
 
 #[tokio::test]
@@ -1278,32 +1287,6 @@ async fn library_symbol_graphic_text_is_measured_in_page_fit() {
             "{body}"
         );
     }
-
-    // 4. Non-default project text pen must gate library graphic text as unmeasured.
-    let pen_dir = tempfile::tempdir().unwrap();
-    let pen_sheet = pen_dir.path().join("lib_text_pen.kicad_sch");
-    let hidden_fields = make(50.8, 50.8, "")
-        .replace(
-            r#"(property "Reference" "U1" (at 50.8 38.1 0) (effects (font (size 1.27 1.27))))"#,
-            r#"(property "Reference" "U1" (at 50.8 38.1 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
-        )
-        .replace(
-            r#"(property "Value" "Mod" (at 50.8 63.5 0) (effects (font (size 1.27 1.27))))"#,
-            r#"(property "Value" "Mod" (at 50.8 63.5 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
-        );
-    fs::write(&pen_sheet, hidden_fields).unwrap();
-    fs::write(
-        pen_dir.path().join("lib_text_pen.kicad_pro"),
-        r#"{"schematic":{"drawing":{"default_line_thickness":8}}}"#,
-    )
-    .unwrap();
-    let body = body_of(&sheet.call(&pen_sheet).await);
-    assert_eq!(body["fits"], Value::Null, "{body}");
-    assert_eq!(body["coverage_complete"], false, "{body}");
-    assert_eq!(
-        body["unmeasured"][0]["reason"], "project_text_pen_not_measured",
-        "{body}"
-    );
 }
 
 #[tokio::test]
@@ -1777,7 +1760,8 @@ fn labels_follow_the_projects_ratios_as_in_the_kicad_plot() {
             .into_iter()
             .find(|node| node.get(1).and_then(SexpNode::as_str) == Some(name))
             .unwrap();
-        let placed = label_placement(node, kind, plot.label_ratios).unwrap();
+        let placed =
+            label_placement_with_plot(node, kind, plot.label_ratios, plot.text_plot()).unwrap();
         near(name, placed.extent.run, ink);
         if let Some(outline) = outline {
             // Half of the plotted 0.1524 mm stroke.
@@ -1891,7 +1875,7 @@ fn line_thickness_and_pin_symbol_size_load_as_kicad_loads_the_project() {
 #[tokio::test]
 async fn drawing_sizes_that_kicad_rejects_still_get_a_verdict() {
     for (fixture, key, count, rejected, accepted) in [
-        (COVERAGE, "default_line_thickness", 4, [3, 1001], 5),
+        (PIN_SHAPES, "default_line_thickness", 5, [3, 1001], 5),
         (PIN_SHAPES, "pin_symbol_size", 5, [-1, 1001], 30),
     ] {
         let sheet = Sheet::new(fixture).await;
@@ -1954,7 +1938,7 @@ fn small_pin_text_keeps_the_full_pen_as_in_the_kicad_plot() {
         let instance = symbol_instance(node).unwrap();
         let lib = find_lib_symbol(&library, &instance).unwrap();
         let base = |_: &str| Some(PinNameChoice::Base);
-        for text in pin_text_bounds(lib, &instance, 1, 0.1524, 0.15, base, true) {
+        for text in pin_text_bounds(lib, &instance, 1, 0.1524, 0.15, base) {
             let text = text.unwrap();
             let case = format!("{} {}", instance.reference, text.text);
             let (_, _, ink) = SMALL_PIN_TEXT
@@ -2181,7 +2165,6 @@ fn pin_number_ink(source: &str) -> PinNumberInk {
             DEFAULT_PLOT_PEN_MM,
             LabelRatios::default().text_offset,
             |_| Some(PinNameChoice::Base),
-            true,
         ) {
             let text = text.unwrap();
             if text.role == PinTextRole::Number {
@@ -2419,32 +2402,17 @@ async fn unsupported_stacked_pin_variants_stay_unmeasured() {
         .await
         .unwrap();
         let body = body_of(&served_call(&handler, TOOL, json!({ "schematic": path })).await);
-        assert_eq!(body["fits"], Value::Null, "{number}: {body}");
-        let rows = body["unmeasured"].as_array().unwrap();
-        assert_eq!(rows.len(), 10, "{number}: {body}");
-        assert!(
-            rows.iter()
-                .all(|row| row["reason"] == "project_text_pen_not_measured"),
-            "{number}: {body}"
-        );
+        assert_complete(&body, 10, true);
     }
 
-    // Non-default overbar offset ratio gates stacked pin numbers with overbars.
+    // Non-default overbar offset ratio is ignored for pin text (always 1.23 in KiCad 10.0.9).
     let sheet = Sheet::new(STACKED_PINS).await;
     let overbar = base.replacen("(number \"[1,2,3]\"", "(number \"[~{1},~{2}]\"", 1);
     assert_ne!(overbar, base);
     fs::write(&sheet.path, overbar).unwrap();
     sheet.set_project(json!({"drawing": {"overbar_offset_ratio": 1.4}}));
     let body = sheet.report().await;
-    assert_eq!(body["fits"], Value::Null, "{body}");
-    assert!(
-        body["unmeasured"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["reason"] == "project_overbar_offset_not_measured"),
-        "{body}"
-    );
+    assert_complete(&body, 10, true);
 }
 
 const METADATA_UNIT_NAME: &str = "layout_library_kicad10/unit-name/metadata.kicad_sch";
@@ -2492,17 +2460,16 @@ fn measure_reference_box(
     let instance = symbol_instance(node).unwrap();
     let lib_symbol = find_lib_symbol(&lib, &instance).unwrap();
     let field = (|| {
-        let extent = symbol_field_extent_with_notation(
+        let extent = symbol_field_extent_with_plot(
             property,
             &instance,
             Some(lib_symbol),
-            plot.unit_notation,
+            Some(plot.unit_notation),
+            plot.text_plot(),
         )?;
         let Some(extent) = extent else {
             return Ok(());
         };
-        plot.default_text_pen()?;
-        plot.overbar(&extent.text)?;
         measure_text(property, extent, title, &mut measured)
     })();
     field?;
@@ -2863,21 +2830,18 @@ async fn unit_suffix_overbar_and_refusals_are_checked() {
             measure_reference_box(text, U1_UNIT_1, settings.clone()).unwrap(),
             [101.9373, 95.4008, 107.8955, 97.1757],
         );
-        let sheet = Sheet::new(DNP).await;
-        fs::write(&sheet.path, text).unwrap();
-        let mut s = settings;
-        s["drawing"] = json!({"overbar_offset_ratio": 1.5});
-        sheet.set_project(s);
-        let body = sheet.report().await;
-        assert_eq!(body["fits"], Value::Null, "{body}");
-        assert!(
-            body["unmeasured"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| row["uuid"] == U1_UNIT_1
-                    && row["reason"] == "project_overbar_offset_not_measured"),
-            "{body}"
+        // Non-default overbar_offset_ratio (1.5 and -0.5) matches KiCad 10.0.9 SVG.
+        let mut s_up = settings.clone();
+        s_up["drawing"] = json!({"overbar_offset_ratio": 1.5});
+        assert_bounds_near(
+            measure_reference_box(text, U1_UNIT_1, s_up).unwrap(),
+            [101.9373, 95.0579, 107.8955, 97.1757],
+        );
+        let mut s_down = settings;
+        s_down["drawing"] = json!({"overbar_offset_ratio": -0.5});
+        assert_bounds_near(
+            measure_reference_box(text, U1_UNIT_1, s_down).unwrap(),
+            [101.9373, 95.7533, 107.8955, 97.7503],
         );
     }
 
@@ -2995,30 +2959,53 @@ async fn unit_suffix_overbar_and_refusals_are_checked() {
         );
     }
 
-    // Non-default line thickness gates custom unit suffixes as project_text_pen_not_measured.
+    // Non-default line thickness is measured for custom unit suffixes (KiCad 10.0.9 SVG).
+    let named_sec = inject_after(
+        &base,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name \"Secondary\")\n",
+    );
+    assert_bounds_near(
+        measure_reference_box(
+            &named_sec,
+            U1_UNIT_2,
+            json!({
+                "drawing": {"default_line_thickness": 8.0},
+                "subpart_id_separator": 46,
+                "subpart_first_id": 49
+            }),
+        )
+        .unwrap(),
+        [127.3119, 95.7253, 139.9126, 97.6219],
+    );
+    assert_bounds_near(
+        measure_reference_box(
+            &named_sec,
+            U1_UNIT_2,
+            json!({
+                "drawing": {"default_line_thickness": 20.0},
+                "subpart_id_separator": 46,
+                "subpart_first_id": 49
+            }),
+        )
+        .unwrap(),
+        [127.2548, 95.6621, 139.9698, 97.6731],
+    );
     let pen = Sheet::new(DNP).await;
-    fs::write(
-        &pen.path,
-        inject_after(
-            &base,
-            "(symbol \"LM358_2_1\"\n",
-            "\t\t\t\t(unit_name \"Secondary\")\n",
-        ),
-    )
-    .unwrap();
+    fs::write(&pen.path, &named_sec).unwrap();
     pen.set_project(json!({
         "drawing": {"default_line_thickness": 8.0},
         "subpart_id_separator": 46,
         "subpart_first_id": 49
     }));
     let body = pen.report().await;
-    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert_ne!(body["fits"], Value::Null, "{body}");
     assert!(
-        body["unmeasured"]
+        !body["unmeasured"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["uuid"] == U1_UNIT_2 && row["reason"] == "project_text_pen_not_measured"),
+            .any(|row| row["reason"] == "project_text_pen_not_measured"),
         "{body}"
     );
 
@@ -3120,5 +3107,292 @@ async fn unit_suffix_overbar_and_refusals_are_checked() {
             expected,
             "{project}"
         );
+    }
+}
+
+#[tokio::test]
+async fn project_text_pen_and_overbar_match_kicad_svg_oracles() {
+    let edges = |b: SymbolBounds| [b.min_x, b.min_y, b.max_x, b.max_y];
+    let frame = (
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    );
+    let far_title = SymbolBounds::spanning(
+        (f64::INFINITY, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+    );
+    let cov = read_fixture(COVERAGE);
+
+    // 1. Global label ~{SIGNAL}: overbar protrudes beyond the outline at 2.5 and -1.5.
+    let gl_block = "\t(global_label \"~{SIGNAL}\" (shape input) (at 20.32 13.5 0) \
+        (effects (font (size 1.27 1.27)) (justify left)) \
+        (uuid \"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"))\n";
+    let cov_gl = format!("{}{gl_block})\n", &cov[..cov.rfind(')').unwrap()]);
+    for (ratio, expected_overflow) in [(1.23, None), (2.5, Some(1.1413))] {
+        let sheet = Sheet::new(COVERAGE).await;
+        fs::write(&sheet.path, &cov_gl).unwrap();
+        sheet.set_project(json!({ "drawing": { "overbar_offset_ratio": ratio } }));
+        let body = sheet.report().await;
+        match expected_overflow {
+            None => assert_complete(&body, 5, true),
+            Some(top) => {
+                assert_complete(&body, 5, false);
+                let rows = body["findings"].as_array().unwrap();
+                assert_eq!(rows.len(), 1, "{body}");
+                assert_eq!(rows[0]["kind"], "global_label", "{body}");
+                near(&rows[0]["frame_overflow_mm"]["top"], top);
+            }
+        }
+    }
+    // Negative overbar ratio on global label protrudes below its outline.
+    let gl_tree = parse_sexp(&cov_gl).unwrap();
+    let gl_node = gl_tree.find("global_label").unwrap();
+    let neg_plot = plot_settings(json!({ "drawing": { "overbar_offset_ratio": -1.5 } }));
+    let gl_measured =
+        measure_layout_item(gl_node, "global_label", &[], frame, far_title, &neg_plot);
+    assert!(gl_measured.missing.is_empty());
+    assert_bounds_near(
+        gl_measured.bounds.unwrap(),
+        [20.2438, 12.1534, 29.3731, 16.0911],
+    );
+
+    // 2. Local label ~{SIGNAL} with negative overbar ratio overflows bottom frame (198.0072).
+    let lbl_bot = "\t(label \"~{SIGNAL}\" (at 50.8 198.0 0) \
+        (effects (font (size 1.27 1.27)) (justify left bottom)) \
+        (uuid \"cccccccc-cccc-4ccc-8ccc-cccccccccccc\"))\n";
+    let cov_bot = format!("{}{lbl_bot})\n", &cov[..cov.rfind(')').unwrap()]);
+    for (ratio, expected_overflow) in [(1.23, None), (-1.5, Some(1.4008))] {
+        let sheet = Sheet::new(COVERAGE).await;
+        fs::write(&sheet.path, &cov_bot).unwrap();
+        sheet.set_project(json!({ "drawing": { "overbar_offset_ratio": ratio } }));
+        let body = sheet.report().await;
+        match expected_overflow {
+            None => assert_complete(&body, 5, true),
+            Some(bottom) => {
+                assert_complete(&body, 5, false);
+                let rows = body["findings"].as_array().unwrap();
+                assert_eq!(rows.len(), 1, "{body}");
+                assert_eq!(rows[0]["kind"], "label", "{body}");
+                near(&rows[0]["frame_overflow_mm"]["bottom"], bottom);
+            }
+        }
+    }
+
+    // 3. Unwrapped text box ~{AB}: at y = 12.1 the border (12.0238) and default
+    //    text (12.6762) fit; at 2.0 the overbar (11.6983) overflows top (12.0) by 0.3017.
+    let tb_block = "\t(text_box \"~{AB}\" (at 50 12.1 0) (size 20 8) \
+        (stroke (width 0) (type solid)) (fill (type none)) \
+        (effects (font (size 1.27 1.27)) (justify left top)) \
+        (uuid \"dddddddd-dddd-4ddd-8ddd-dddddddddddd\"))\n";
+    let cov_tb = format!("{}{tb_block})\n", &cov[..cov.rfind(')').unwrap()]);
+    for (ratio, expected_overflow) in [(1.23, None), (2.0, Some(0.3017))] {
+        let sheet = Sheet::new(COVERAGE).await;
+        fs::write(&sheet.path, &cov_tb).unwrap();
+        sheet.set_project(json!({ "drawing": { "overbar_offset_ratio": ratio } }));
+        let body = sheet.report().await;
+        match expected_overflow {
+            None => assert_complete(&body, 5, true),
+            Some(top) => {
+                assert_complete(&body, 5, false);
+                let rows = body["findings"].as_array().unwrap();
+                assert_eq!(rows.len(), 1, "{body}");
+                assert_eq!(rows[0]["kind"], "text_box", "{body}");
+                near(&rows[0]["frame_overflow_mm"]["top"], top);
+            }
+        }
+    }
+
+    // 4. Non-numeric overbar_offset_ratio falls back to 1.23.
+    for bad in [json!("bad"), json!(null), json!(true)] {
+        let plot = plot_settings(json!({ "drawing": { "overbar_offset_ratio": bad } }));
+        assert_eq!(plot.overbar_ratio, 1.23, "{bad}");
+    }
+
+    // 5. Stacked pin numbers stay unclamped at 8 and 20 mil (KiCad 10.0.9 SVG).
+    let stacked = read_fixture(STACKED_PINS);
+    let stacked_tree = parse_sexp(&stacked).unwrap();
+    let stacked_lib = stacked_tree.find("lib_symbols").unwrap().find_all("symbol");
+    let u10 = stacked_tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| symbol_instance(s).is_some_and(|i| i.reference == "U10"))
+        .unwrap();
+    let u10_inst = symbol_instance(u10).unwrap();
+    let u10_lib = find_lib_symbol(&stacked_lib, &u10_inst).unwrap();
+    for (mils, expected_inline, expected_stacked) in [
+        (
+            8.0,
+            [161.737, 98.1761, 162.883, 99.1362],
+            [161.7779, 102.7163, 162.8421, 104.2162],
+        ),
+        (
+            20.0,
+            [161.5846, 97.703, 163.0354, 99.1362],
+            [161.6255, 102.2591, 162.9945, 104.2162],
+        ),
+    ] {
+        let runs: BTreeMap<_, _> = pin_text_bounds(
+            u10_lib,
+            &u10_inst,
+            1,
+            mils * 0.0254,
+            LabelRatios::default().text_offset,
+            |_| Some(PinNameChoice::Base),
+        )
+        .map(Result::unwrap)
+        .filter(|t| t.role == PinTextRole::Number)
+        .map(|t| (t.text, edges(t.run)))
+        .collect();
+        // Compare x_min, y_min, x_max (y_max in SVG includes the pin stem below).
+        for (key, expected) in [("[1,2]", expected_inline), ("[3,4]", expected_stacked)] {
+            let got = runs[key];
+            for idx in [0, 1, 2] {
+                assert!(
+                    (got[idx] - expected[idx]).abs() < 0.005,
+                    "U10 {key} at {mils} mil axis {idx}: {got:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+
+    // 6. Pin text ignores overbar_offset_ratio (always 1.23 in KiCad 10.0.9).
+    let stacked_ov = stacked
+        .replacen("(name \"G\"", "(name \"~{G}\"", 1)
+        .replacen("(number \"[1,2]\"", "(number \"[~{1,2}]\"", 1)
+        .replacen("(number \"[A1,B2]\"", "(number \"[~{A1},~{B2}]\"", 1);
+    let ov_tree = parse_sexp(&stacked_ov).unwrap();
+    let ov_lib = ov_tree.find("lib_symbols").unwrap().find_all("symbol");
+    let ov_u1 = ov_tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| symbol_instance(s).is_some_and(|i| i.reference == "U1"))
+        .unwrap();
+    let def_m = measure_layout_item(
+        ov_u1,
+        "symbol",
+        &ov_lib,
+        frame,
+        far_title,
+        &plot_settings(json!({})),
+    );
+    for ratio in [2.0, -0.5] {
+        let m = measure_layout_item(
+            ov_u1,
+            "symbol",
+            &ov_lib,
+            frame,
+            far_title,
+            &plot_settings(json!({ "drawing": { "overbar_offset_ratio": ratio } })),
+        );
+        assert!(m.missing.is_empty(), "{ratio}: {:?}", m.missing);
+        assert_eq!(m.bounds, def_m.bounds, "pin text must ignore ratio {ratio}");
+    }
+
+    // 7. SheetBounds (preview_block_order) expands under non-default pen and overbar ratio.
+    let dir = tempfile::tempdir().unwrap();
+    let path = copy_fixture(dir.path(), COVERAGE);
+    fs::write(&path, &cov_gl).unwrap();
+    let (_, tree) = read_schematic(&path).unwrap();
+    let node = tree.find("global_label").unwrap();
+    let default_b = SheetBounds::new(&path, &tree)
+        .unwrap()
+        .item(node, &[])
+        .unwrap()
+        .unwrap();
+    fs::write(
+        path.with_extension("kicad_pro"),
+        json!({"schematic": {"drawing": {"default_line_thickness": 12.0, "overbar_offset_ratio": 2.5}}})
+            .to_string(),
+    )
+    .unwrap();
+    let wide_b = SheetBounds::new(&path, &tree)
+        .unwrap()
+        .item(node, &[])
+        .unwrap()
+        .unwrap();
+    assert!(
+        wide_b.min_y < default_b.min_y - 1.0,
+        "default={default_b:?} wide={wide_b:?}"
+    );
+    assert!(
+        wide_b.min_x < default_b.min_x - 0.05,
+        "default={default_b:?} wide={wide_b:?}"
+    );
+
+    // 8. Served check_schematic_page_fit: default_line_thickness 12 mil pushes a
+    //    local label AB at (50.8, 13.9) from y_min 12.0410 (fits) to 11.9569 (top 0.0431).
+    let lbl_pen = "\t(label \"AB\" (at 50.8 13.9 0) \
+        (effects (font (size 1.27 1.27)) (justify left bottom)) \
+        (uuid \"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\"))\n";
+    let cov_pen = format!("{}{lbl_pen})\n", &cov[..cov.rfind(')').unwrap()]);
+    for (mils, expected_overflow) in [(6.0, None), (12.0, Some(0.0431))] {
+        let sheet = Sheet::new(COVERAGE).await;
+        fs::write(&sheet.path, &cov_pen).unwrap();
+        sheet.set_project(json!({ "drawing": { "default_line_thickness": mils } }));
+        let body = sheet.report().await;
+        match expected_overflow {
+            None => assert_complete(&body, 5, true),
+            Some(top) => {
+                assert_complete(&body, 5, false);
+                let rows = body["findings"].as_array().unwrap();
+                assert_eq!(rows.len(), 1, "{body}");
+                assert_eq!(rows[0]["kind"], "label", "{body}");
+                near(&rows[0]["frame_overflow_mm"]["top"], top);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn library_ink_follows_the_project_pen_only_for_text() {
+    let cov = read_fixture(COVERAGE);
+    // R1 moved up the sheet, its fields with it.
+    let placed = |y: f64| cov.replace(" 88.9 ", &format!(" {y} "));
+    // R1's body drawn past the pin end, at line width 0.
+    let thin_body = |y: f64| {
+        let moved = placed(y);
+        let out = moved
+            .replace("(end 1.016 2.54)", "(end 1.016 5.08)")
+            .replace("(width 0.254)", "(width 0)");
+        assert_ne!(out, moved);
+        out
+    };
+    let with_text = {
+        let body = "\t\t\t(symbol \"R_0_1\"\n";
+        let text = "(text \"AB\" (at 5.08 3.81 0) \
+            (effects (font (size 1.27 1.27)) (justify left)))\n";
+        let out = placed(16.62).replace(body, &format!("{body}{text}"));
+        assert!(out.contains(text));
+        out
+    };
+    // Top overflow in the KiCad 10.0.9 plots; the frame's top is y = 12.
+    let cases = [
+        ("pin end at 12.07", placed(15.88), [Some(0.0062); 3]),
+        ("pin end at 12.1", placed(15.91), [None; 3]),
+        ("body top at 12.07", thin_body(17.15), [Some(0.0062); 3]),
+        ("body top at 12.1", thin_body(17.18), [None; 3]),
+        ("text", with_text, [None, None, Some(0.0408)]),
+    ];
+    for (case, source, expected) in cases {
+        for (mils, top) in [5.0, 6.0, 12.0].into_iter().zip(expected) {
+            let sheet = Sheet::new(COVERAGE).await;
+            fs::write(&sheet.path, &source).unwrap();
+            sheet.set_project(json!({ "drawing": { "default_line_thickness": mils } }));
+            let body = sheet.report().await;
+            assert_eq!(
+                body["coverage_complete"], true,
+                "{case}, {mils} mil: {body}"
+            );
+            assert_eq!(body["fits"], top.is_none(), "{case}, {mils} mil: {body}");
+            let rows = body["findings"].as_array().unwrap();
+            assert_eq!(rows.len(), usize::from(top.is_some()), "{case}: {body}");
+            if let Some(top) = top {
+                assert_eq!(rows[0]["kind"], "symbol", "{case}: {body}");
+                let got = rows[0]["frame_overflow_mm"]["top"].as_f64().unwrap();
+                assert!((got - top).abs() < 0.001, "{case}, {mils} mil: {got}");
+            }
+        }
     }
 }
