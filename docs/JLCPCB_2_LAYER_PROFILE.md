@@ -11,7 +11,8 @@ It refuses a board that does not have exactly two copper layers.
 All limits come from JLCPCB's PCB capabilities page,
 <https://jlcpcb.com/capabilities/pcb-capabilities>, read on 2026-11-29. The page
 carries no revision date. The `limit_source` field of each check quotes the row it
-uses.
+uses. The profile is a [fab capability profile](FAB_PROFILES.md),
+`crates/copperpour-tools-fab/src/fab/capability/jlcpcb_2layer.toml`.
 
 | Check | Limit | Row on the page |
 |---|---|---|
@@ -32,6 +33,10 @@ Each check's `status` says how far to trust it:
 
 The profile's `complete` is true only when every check `ran`. An incomplete profile
 with no findings is not a pass.
+
+The profile holds no limit for clearance, drill diameter and annular width; its
+`not_measured` and the `summary` name them. The minimum track width rule is compared with
+`fab_house`'s limit.
 
 ## What each check measures
 
@@ -85,8 +90,8 @@ with no findings is not a pass.
 ## Arguments it refuses
 
 `fab_house` may be omitted or `jlcpcb`; any other value contradicts the profile and is
-refused. `solder_mask_color` without `profile` is refused, because nothing else reads
-it.
+refused. `solder_mask_color` is refused without `profile` or `profile_path`, because only
+a profile reads it.
 
 ## Evidence
 

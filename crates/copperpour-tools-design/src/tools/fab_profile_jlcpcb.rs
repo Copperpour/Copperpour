@@ -1,19 +1,14 @@
-//! The `jlcpcb_2layer` profile of `audit_manufacturing`: checks of the saved
-//! board against JLCPCB's 2-layer limits that KiCad's DRC does not make, or
-//! makes only with project rules a board may not carry.
-//!
-//! Every limit names where it comes from. JLCPCB's PCB capabilities page
-//! (<https://jlcpcb.com/capabilities/pcb-capabilities>, read 2026-11-29)
-//! publishes hole spacing, solder-mask and silkscreen minima. It publishes no
-//! hole-to-board-edge minimum and no rule for overlapping drills; the edge
-//! check uses a figure derived from two tolerances the page does publish, and
-//! says so, and overlapping holes are reported against the hole spacing rule
-//! they break.
+//! The profiles of `audit_manufacturing`, the built-in `jlcpcb_2layer` and a
+//! caller's own: checks of the saved board against a fab house's limits that
+//! KiCad's DRC does not make, or makes only with project rules a board may not
+//! carry. The limits are a [`CapabilityProfile`]'s.
 //!
 //! The checks read geometry from the saved file only. Whatever a check meets
 //! and cannot measure it lists in `not_measured`, and its status is then
 //! `partial` (or `unavailable` when nothing was left to measure), never `ran`.
+//! A limit no check compared is an [`Unchecked`] of the profile.
 
+use crate::fab::capability::{BoardKind, CapabilityProfile, Limit, LimitRow, MaskColor};
 use crate::tools::dru_rules;
 use copperpour_sexp::geometry::{point_segment_distance, rotate_about, segment_distance};
 use copperpour_sexp::parser::SexpNode;
@@ -21,29 +16,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) const PROFILE_ID: &str = "jlcpcb_2layer";
-/// Where the limits come from. The page's address is in the document, not here:
-/// the offline build may hold no vendor host.
-const LIMITS_PAGE: &str = "JLCPCB PCB capabilities page";
-const LIMITS_DOC: &str = "docs/JLCPCB_2_LAYER_PROFILE.md";
-pub(crate) const CAPABILITIES_READ: &str = "2026-11-29";
 
-/// "Pad Hole-to-Hole Spacing": 0.45 mm.
-pub(crate) const PAD_HOLE_TO_HOLE_MM: f64 = 0.45;
-/// "Via Hole-to-Hole Spacing": 0.2 mm.
-pub(crate) const VIA_HOLE_TO_HOLE_MM: f64 = 0.2;
-/// Not published. A routed edge may lie 0.2 mm from where it is drawn
-/// ("Dimension tolerance for routed board edges: ±0.2 mm (regular
-/// precision)") and a hole 0.075 mm ("Hole Position Tolerance"), so a web
-/// thinner than their sum can be cut through by the tolerances alone.
-pub(crate) const HOLE_TO_EDGE_MM: f64 = 0.275;
-/// "Soldermask bridge", 1 oz: 0.10 mm in green, red, yellow, blue, purple.
-pub(crate) const MASK_BRIDGE_MM: f64 = 0.10;
-/// The same row: 0.13 mm in black and white.
-pub(crate) const MASK_BRIDGE_DARK_LIGHT_MM: f64 = 0.13;
-/// Silkscreen "Minimum Line Width": 0.15 mm.
-pub(crate) const SILK_LINE_MM: f64 = 0.15;
-/// Silkscreen "Minimum text height": 1.0 mm (40 mil).
-pub(crate) const SILK_TEXT_HEIGHT_MM: f64 = 1.0;
+/// 1 oz copper, as KiCad's default stackup has it
+/// (`BOARD_STACKUP_ITEM::GetCopperDefaultThickness`).
+const MM_PER_OZ: f64 = 0.035;
 
 /// Measurements within this of a limit pass. KiCad places a turned pad's
 /// corners on its 1 nm grid, so a gap drawn at a limit can measure a few
@@ -926,14 +902,18 @@ fn read_via(via: &SexpNode, board: &mut Board) {
     }
 }
 
+/// KiCad reads a file with no layer table as its default 2-layer board.
+fn copper_layers(tree: &SexpNode) -> usize {
+    match tree.find("layers") {
+        Some(_) => copperpour_sexp::layers::copper_layer_count(tree),
+        None => 2,
+    }
+}
+
 /// Read the geometry the profile measures from a parsed saved board.
 pub(crate) fn read_board(tree: &SexpNode) -> Board {
     let mut board = Board {
-        // KiCad reads a file with no layer table as its default 2-layer board.
-        copper_layers: match tree.find("layers") {
-            Some(_) => copperpour_sexp::layers::copper_layer_count(tree),
-            None => 2,
-        },
+        copper_layers: copper_layers(tree),
         tented: (true, true),
         zero_margin_inherits: tree
             .find_f64("version")
@@ -1140,6 +1120,191 @@ fn read_pad(
     }
 }
 
+// ─── The limits ───────────────────────────────────────────────────────────────
+
+/// Copper weights in oz.
+#[derive(Debug, Clone, Copy)]
+struct CopperWeight {
+    outer: f64,
+    heaviest: f64,
+}
+
+/// What the stackup says; `None` unless it gives every copper layer a
+/// thickness.
+fn copper_weight(tree: &SexpNode) -> Option<CopperWeight> {
+    let stackup = tree.find("setup")?.find("stackup")?;
+    let mut weight = CopperWeight {
+        outer: 0.0,
+        heaviest: 0.0,
+    };
+    for layer in stackup.find_all("layer") {
+        if layer.find_str("type") != Some("copper") {
+            continue;
+        }
+        let oz = layer.find_f64("thickness").filter(|mm| *mm > 0.0)? / MM_PER_OZ;
+        weight.heaviest = weight.heaviest.max(oz);
+        if matches!(
+            layer.get(1).and_then(SexpNode::as_str),
+            Some("F.Cu" | "B.Cu")
+        ) {
+            weight.outer = weight.outer.max(oz);
+        }
+    }
+    (weight.outer > 0.0).then_some(weight)
+}
+
+/// The reason of a limit the profile's file leaves out.
+pub(crate) const NOT_GIVEN: &str = "the profile does not give it";
+
+/// A limit the board was not compared with, and why.
+#[derive(Debug)]
+pub(crate) struct Unchecked {
+    limit: Limit,
+    limit_mm: Option<f64>,
+    reason: String,
+}
+
+impl Unchecked {
+    pub(crate) fn new(limit: Limit, limit_mm: Option<f64>, reason: impl Into<String>) -> Self {
+        Self {
+            limit,
+            limit_mm,
+            reason: reason.into(),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut entry = json!({ "what": self.limit.name(), "reason": self.reason });
+        if let Some(limit_mm) = self.limit_mm {
+            entry["limit_mm"] = json!(limit_mm);
+        }
+        entry
+    }
+}
+
+/// A profile's limits as they are for one board.
+pub(crate) struct Limits<'a> {
+    pub(crate) profile: &'a CapabilityProfile,
+    copper_layers: usize,
+    copper_weight: Option<CopperWeight>,
+}
+
+impl<'a> Limits<'a> {
+    pub(crate) fn of(profile: &'a CapabilityProfile, tree: &SexpNode) -> Self {
+        Self {
+            profile,
+            copper_layers: copper_layers(tree),
+            copper_weight: copper_weight(tree),
+        }
+    }
+
+    /// Without a weight of its own the board counts as 1 oz, and
+    /// [`Self::unchecked`] says so where that decides a limit.
+    fn weight(&self, limit: Limit) -> f64 {
+        self.copper_weight.map_or(1.0, |weight| match limit {
+            // What lies over the outer copper.
+            Limit::SolderMaskBridge | Limit::SilkscreenLineWidth | Limit::SilkscreenTextHeight => {
+                weight.outer
+            }
+            _ => weight.heaviest,
+        })
+    }
+
+    fn row_in(&self, limit: Limit, color: Option<MaskColor>) -> Option<&'a LimitRow> {
+        let board = BoardKind {
+            copper_layers: self.copper_layers,
+            copper_weight_oz: self.weight(limit),
+            solder_mask_color: color,
+        };
+        self.profile.row(limit, &board)
+    }
+
+    pub(crate) fn row(&self, limit: Limit) -> Option<&'a LimitRow> {
+        self.row_in(limit, None)
+    }
+
+    fn mm(&self, limit: Limit) -> Option<f64> {
+        self.row(limit).map(|row| row.min_mm)
+    }
+
+    /// Why the board was not, or not surely, compared with `limit`; `None`
+    /// when it was. `colors` are the sides' solder masks.
+    pub(crate) fn unchecked(&self, limit: Limit, colors: &[MaskColor]) -> Option<Unchecked> {
+        let (layers, weight) = (self.copper_layers, self.weight(limit));
+        let unchecked = |reason: String| {
+            // A mask's figure depends on the side's colour.
+            let limit_mm = (limit != Limit::SolderMaskBridge).then(|| self.mm(limit));
+            Some(Unchecked::new(limit, limit_mm.flatten(), reason))
+        };
+        if !self.profile.gives(limit) {
+            // Two vias then take the limit of any two holes.
+            if limit == Limit::ViaHoleToHole && self.profile.gives(Limit::HoleToHole) {
+                return None;
+            }
+            return unchecked(NOT_GIVEN.to_string());
+        }
+        let board = match self.copper_weight {
+            Some(_) => format!("a {layers}-layer board with {weight:.2} oz copper"),
+            None => format!("a {layers}-layer board, its copper taken as 1 oz"),
+        };
+        if limit == Limit::SolderMaskBridge {
+            let missed = colors
+                .iter()
+                .find(|color| self.row_in(limit, Some(**color)).is_none());
+            if let Some(color) = missed {
+                let color = color.name();
+                return unchecked(format!("the profile has no figure for {board} in {color}"));
+            }
+        } else if self.row(limit).is_none() {
+            return unchecked(format!("the profile has no figure for {board}"));
+        }
+        let drc_rule = match limit {
+            Limit::Clearance => Some("min_clearance"),
+            Limit::DrillDiameter => Some("min_through_hole_diameter"),
+            Limit::AnnularWidth => Some("min_via_annular_width"),
+            _ => None,
+        };
+        if let Some(rule) = drc_rule {
+            return unchecked(format!(
+                "audit_manufacturing does not measure it: run_drc does, against the project's {rule} rule"
+            ));
+        }
+        if self.copper_weight.is_none() && self.profile.depends_on_copper_weight(limit) {
+            return unchecked(
+                "the stackup does not give every copper layer's thickness, so 1 oz was taken"
+                    .to_string(),
+            );
+        }
+        None
+    }
+}
+
+/// The check that compares `limit`, if one does.
+fn check_of(limit: Limit) -> Option<&'static str> {
+    match limit {
+        Limit::HoleToHole | Limit::ViaHoleToHole => Some("hole_to_hole"),
+        Limit::HoleToEdge => Some("hole_to_edge"),
+        Limit::SolderMaskBridge => Some("solder_mask_bridge"),
+        Limit::SilkscreenLineWidth | Limit::SilkscreenTextHeight => Some("silkscreen"),
+        Limit::TrackWidth | Limit::Clearance | Limit::DrillDiameter | Limit::AnnularWidth => None,
+    }
+}
+
+/// The rows' own words for where their figures are from, each once.
+fn limit_source(rows: &[Option<&LimitRow>]) -> Option<String> {
+    let mut sources: Vec<&str> = Vec::new();
+    for source in rows
+        .iter()
+        .flatten()
+        .filter_map(|row| row.source.as_deref())
+    {
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    (!sources.is_empty()).then(|| sources.join("; "))
+}
+
 // ─── The checks ───────────────────────────────────────────────────────────────
 
 /// A check's result: what it measured, against what, and what it found.
@@ -1210,8 +1375,15 @@ fn same_place(a: &Hole, b: &Hole) -> bool {
         && (along(p, q) || along(p, &turned))
 }
 
-/// Hole pairs: overlaps (negative web) and webs under the spacing rule.
-pub(crate) fn check_holes(board: &Board) -> (Check, Check) {
+/// Hole pairs: overlaps (negative web) and, when the profile has a spacing
+/// rule, webs under it.
+pub(crate) fn check_holes(board: &Board, limits: &Limits) -> (Check, Option<Check>) {
+    let fab_house = &limits.profile.fab_house;
+    let hole_row = limits.row(Limit::HoleToHole);
+    let via_row = limits.row(Limit::ViaHoleToHole);
+    let hole_limit = hole_row.map(|row| row.min_mm);
+    let via_limit = via_row.map(|row| row.min_mm).or(hole_limit);
+    let largest_limit = hole_limit.unwrap_or(0.0).max(via_limit.unwrap_or(0.0));
     let mut holes: Vec<(usize, BBox)> = board
         .holes
         .iter()
@@ -1227,7 +1399,7 @@ pub(crate) fn check_holes(board: &Board) -> (Check, Check) {
         for &(j, bj) in &holes[k + 1..] {
             // Boxes this far apart can hold neither a violation nor a
             // smaller web than the smallest so far.
-            let reach = worst.max(PAD_HOLE_TO_HOLE_MM);
+            let reach = worst.max(largest_limit);
             if bj.0 - bi.2 > reach {
                 break;
             }
@@ -1243,9 +1415,9 @@ pub(crate) fn check_holes(board: &Board) -> (Check, Check) {
             let web = gap(&a.shape, &b.shape);
             worst = worst.min(web);
             let limit = if a.via && b.via {
-                VIA_HOLE_TO_HOLE_MM
+                via_limit
             } else {
-                PAD_HOLE_TO_HOLE_MM
+                hole_limit
             };
             let kind = |h: &Hole| {
                 if h.via {
@@ -1276,7 +1448,7 @@ pub(crate) fn check_holes(board: &Board) -> (Check, Check) {
                         format!("{pair} overlap by {:.3} mm", -web)
                     },
                     if both_npth {
-                        "JLCPCB publishes no rule for overlapping drills. If the overlap is intended (alternate layouts), say so on the order; expect an engineering query"
+                        "If the overlap is intended (alternate layouts), say so on the order; expect an engineering query"
                     } else if coincident {
                         "The hole is in both the plated and the non-plated drill file; keep one of the two pads"
                     } else {
@@ -1284,12 +1456,12 @@ pub(crate) fn check_holes(board: &Board) -> (Check, Check) {
                     },
                     detail,
                 ));
-            } else if web < limit - EPS {
+            } else if let Some(limit) = limit.filter(|limit| web < limit - EPS) {
                 close.push(finding(
                     "hole_to_hole",
                     "warning",
                     component,
-                    format!("{pair} are {web:.3} mm apart, under JLCPCB's {limit} mm"),
+                    format!("{pair} are {web:.3} mm apart, under {fab_house}'s {limit} mm"),
                     "Move the holes apart or merge them into one opening",
                     detail,
                 ));
@@ -1302,31 +1474,39 @@ pub(crate) fn check_holes(board: &Board) -> (Check, Check) {
         "hole_overlap",
         json!({
             "limit_mm": 0.0,
-            "limit_source": "Not published: JLCPCB's page has no rule for overlapping drills; an overlap also breaks 'Pad Hole-to-Hole Spacing' (0.45 mm)",
+            "limit_source": "Not one of the profile's limits: holes that overlap leave no web at all",
             "holes": measured,
         }),
         measured,
         &board.holes_not_measured,
         overlaps,
     );
-    let spacing = Check::new(
-        "hole_to_hole",
-        json!({
-            "limit_mm": PAD_HOLE_TO_HOLE_MM,
-            "via_limit_mm": VIA_HOLE_TO_HOLE_MM,
-            "limit_source": "'Pad Hole-to-Hole Spacing' 0.45 mm; 'Via Hole-to-Hole Spacing' 0.2 mm between two vias",
-            "holes": measured,
-            "pairs_measured": pairs,
-            "smallest_web_mm": worst,
-        }),
-        measured,
-        &board.holes_not_measured,
-        close,
-    );
+    let spacing = via_limit.map(|_| {
+        Check::new(
+            "hole_to_hole",
+            json!({
+                "limit_mm": hole_limit,
+                "via_limit_mm": via_limit,
+                "limit_source": limit_source(&[hole_row, via_row]),
+                "holes": measured,
+                "pairs_measured": pairs,
+                "smallest_web_mm": worst,
+            }),
+            measured,
+            &board.holes_not_measured,
+            close,
+        )
+    });
     (overlap, spacing)
 }
 
-pub(crate) fn check_hole_to_edge(board: &Board) -> Check {
+pub(crate) fn check_hole_to_edge(board: &Board, limits: &Limits) -> Option<Check> {
+    let row = limits.row(Limit::HoleToEdge)?;
+    let limit = row.min_mm;
+    let ask = format!(
+        "Move the hole in, or ask {} whether the web survives routing",
+        limits.profile.fab_house
+    );
     let mut not_measured = board.holes_not_measured.clone();
     for (&what, (count, examples)) in &board.outline_not_measured.0 {
         // A footprint that does not read is already there, with its holes.
@@ -1357,7 +1537,7 @@ pub(crate) fn check_hole_to_edge(board: &Board) -> Check {
         if smallest.is_none_or(|(w, _)| web < w) {
             smallest = Some((web, hole));
         }
-        if web < HOLE_TO_EDGE_MM - EPS {
+        if web < limit - EPS {
             let size = hole.diameter;
             findings.push(finding(
                 "hole_to_edge",
@@ -1367,20 +1547,20 @@ pub(crate) fn check_hole_to_edge(board: &Board) -> Check {
                     format!("Hole {} ({size:.2} mm) crosses the board edge by {:.3} mm", hole.owner, -web)
                 } else {
                     format!(
-                        "Hole {} ({size:.2} mm) leaves {web:.3} mm to the board edge, under {HOLE_TO_EDGE_MM} mm",
+                        "Hole {} ({size:.2} mm) leaves {web:.3} mm to the board edge, under {limit} mm",
                         hole.owner
                     )
                 },
-                "Move the hole in, or ask JLCPCB whether the web survives routing",
-                json!({ "web_mm": round3(web), "limit_mm": HOLE_TO_EDGE_MM, "at": pos(hole.at), "diameter_mm": round3(size) }),
+                &ask,
+                json!({ "web_mm": round3(web), "limit_mm": limit, "at": pos(hole.at), "diameter_mm": round3(size) }),
             ));
         }
     }
     let mut check = Check::new(
         "hole_to_edge",
         json!({
-            "limit_mm": HOLE_TO_EDGE_MM,
-            "limit_source": "Derived, not published: 'Dimension tolerance for routed board edges ±0.2 mm (regular precision)' plus 'Hole Position Tolerance ±0.075 mm'",
+            "limit_mm": limit,
+            "limit_source": limit_source(&[Some(row)]),
             "holes": board.holes.len() - castellated,
             "castellated_holes_skipped": castellated,
             "smallest_web_mm": smallest.map(|(w, _)| round3(w)),
@@ -1394,51 +1574,68 @@ pub(crate) fn check_hole_to_edge(board: &Board) -> Check {
         check.summary["status"] = json!("unavailable");
         check.summary["reason"] = json!("the board has no Edge.Cuts outline to measure from");
     }
-    check
+    Some(check)
 }
 
-fn color_limit(color: Option<&str>) -> (f64, String) {
-    let Some(color) = color else {
-        return (
-            MASK_BRIDGE_MM,
-            "colour not set in the board's stackup; green assumed".to_string(),
-        );
+/// The colours the front and the back are measured as, from the argument or
+/// the stackup.
+fn side_colors<'a>(board: &'a Board, color_override: Option<&'a str>) -> [Option<&'a str>; 2] {
+    let (front, back) = &board.mask_colors;
+    [front, back].map(|color| color_override.or(color.as_deref()))
+}
+
+/// Green when the colour is not set or is none a fab house names.
+fn mask_color(color: Option<&str>) -> MaskColor {
+    color.and_then(MaskColor::of).unwrap_or(MaskColor::Green)
+}
+
+/// The row for a side of `color`, and what it is for.
+fn color_limit<'a>(limits: &Limits<'a>, color: Option<&str>) -> (Option<&'a LimitRow>, String) {
+    let measured_as = mask_color(color);
+    let row = limits.row_in(Limit::SolderMaskBridge, Some(measured_as));
+    let applies = match (row, color) {
+        (None, _) => format!("none: the profile has no figure for {}", measured_as.name()),
+        (Some(_), None) => "colour not set in the board's stackup; green assumed".to_string(),
+        (Some(_), Some(color)) if MaskColor::of(color).is_none() => {
+            format!("the profile has no figure for the stackup's colour '{color}'; green assumed")
+        }
+        (Some(row), Some(_)) => match row.solder_mask_colors.as_deref() {
+            None | Some([]) => "any colour".to_string(),
+            Some([only]) => only.name().to_string(),
+            Some([first @ .., last]) => {
+                let first: Vec<&str> = first.iter().map(|color| color.name()).collect();
+                format!("{} or {}", first.join(", "), last.name())
+            }
+        },
     };
-    let name = color.to_ascii_lowercase();
-    if name.contains("black") || name.contains("white") {
-        (MASK_BRIDGE_DARK_LIGHT_MM, "black or white".to_string())
-    } else if ["green", "red", "yellow", "blue", "purple"].contains(&name.as_str()) {
-        (
-            MASK_BRIDGE_MM,
-            "green, red, yellow, blue or purple".to_string(),
-        )
-    } else {
-        (
-            MASK_BRIDGE_MM,
-            format!(
-                "JLCPCB's page has no figure for the stackup's colour '{color}'; green assumed"
-            ),
-        )
-    }
+    (row, applies)
 }
 
-pub(crate) fn check_mask_bridges(board: &Board, color_override: Option<&str>) -> Check {
+pub(crate) fn check_mask_bridges(
+    board: &Board,
+    limits: &Limits,
+    color_override: Option<&str>,
+) -> Option<Check> {
+    let colors = side_colors(board, color_override);
+    let rows = colors.map(|color| color_limit(limits, color).0);
+    if rows.iter().all(Option::is_none) {
+        return None;
+    }
     let mut groups: BTreeMap<(bool, &str, &str), (usize, f64, Value)> = BTreeMap::new();
     let mut pairs = 0usize;
     let mut sides = Vec::new();
-    for front in [true, false] {
-        let color = color_override.or(if front {
-            board.mask_colors.0.as_deref()
-        } else {
-            board.mask_colors.1.as_deref()
-        });
-        let (limit, applies) = color_limit(color);
+    for (front, color) in [true, false].into_iter().zip(colors) {
+        let (row, applies) = color_limit(limits, color);
+        let limit = row.map(|row| row.min_mm);
         sides.push(json!({
             "side": if front { "front" } else { "back" },
             "color": color,
             "limit_mm": limit,
             "limit_applies_to": applies,
         }));
+        let Some(limit) = limit else {
+            continue;
+        };
         // KiCad opens any web of mask narrower than the board's minimum.
         let reach = limit.max(board.mask_min_width);
         let mut openings: Vec<(&MaskOpening, BBox)> = board
@@ -1498,7 +1695,8 @@ pub(crate) fn check_mask_bridges(board: &Board, color_override: Option<&str>) ->
                         "merged_by_mask_min_width": merged,
                         "same_net": first.net.is_some() && first.net == second.net,
                         "limit_mm": limit,
-                        // JLCPCB's figure is for the pads; this is stricter.
+                        // A fab house's figure may be for the pads, as
+                        // JLCPCB's is; the web is narrower.
                         "pads_closer_than_limit": drawn < limit - EPS,
                     });
                 }
@@ -1526,8 +1724,8 @@ pub(crate) fn check_mask_bridges(board: &Board, color_override: Option<&str>) ->
             )
         } else {
             format!(
-                "{what} leave as little as {bridge:.3} mm of solder mask between them (pads {drawn:.3} mm apart), under the {} mm JLCPCB publishes as its minimum pad spacing for a mask bridge",
-                detail["limit_mm"]
+                "{what} leave as little as {bridge:.3} mm of solder mask between them (pads {drawn:.3} mm apart), under {}'s {} mm for a mask bridge",
+                limits.profile.fab_house, detail["limit_mm"]
             )
         };
         findings.push(finding(
@@ -1539,10 +1737,10 @@ pub(crate) fn check_mask_bridges(board: &Board, color_override: Option<&str>) ->
             detail,
         ));
     }
-    Check::new(
+    Some(Check::new(
         "solder_mask_bridge",
         json!({
-            "limit_source": "'Soldermask bridge' (1 oz), published as a minimum pad spacing: 0.10 mm for green, red, yellow, blue, purple; 0.13 mm for black, white. Compared here with the mask left between openings, which is less than the pad spacing by both expansions",
+            "limit_source": limit_source(&rows),
             "board_expansion_mm": board.board_expansion,
             "board_mask_min_width_mm": board.mask_min_width,
             "sides": sides,
@@ -1552,13 +1750,25 @@ pub(crate) fn check_mask_bridges(board: &Board, color_override: Option<&str>) ->
         board.openings.len(),
         &board.mask_not_measured,
         findings,
-    )
+    ))
 }
 
-pub(crate) fn check_silkscreen(board: &Board) -> Check {
+pub(crate) fn check_silkscreen(board: &Board, limits: &Limits) -> Option<Check> {
+    let fab_house = &limits.profile.fab_house;
+    let line_row = limits.row(Limit::SilkscreenLineWidth);
+    let height_row = limits.row(Limit::SilkscreenTextHeight);
+    let line_limit = line_row.map(|row| row.min_mm);
+    let height_limit = height_row.map(|row| row.min_mm);
+    if line_limit.is_none() && height_limit.is_none() {
+        return None;
+    }
+    let under = |value: f64, limit: Option<f64>| limit.is_some_and(|limit| value < limit - EPS);
+    // Shown only in the findings of a limit there is.
+    let line_shown = line_limit.unwrap_or_default();
+    let height_shown = height_limit.unwrap_or_default();
     let mut thin: BTreeMap<String, (usize, BTreeMap<String, usize>)> = BTreeMap::new();
     for line in &board.silk_lines {
-        if line.width < SILK_LINE_MM - EPS {
+        if under(line.width, line_limit) {
             let entry = thin.entry(format!("{:.3}", line.width)).or_default();
             entry.0 += 1;
             *entry.1.entry(line.owner.clone()).or_default() += 1;
@@ -1568,14 +1778,14 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
     let mut low_text: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
     for text in &board.silk_texts {
         let label = format!("{} '{}'", text.owner, text.text);
-        if let Some(t) = text.thickness.filter(|t| *t < SILK_LINE_MM - EPS) {
+        if let Some(t) = text.thickness.filter(|t| under(*t, line_limit)) {
             let entry = thin_text.entry(format!("{t:.3}")).or_default();
             entry.0 += 1;
             if entry.1.len() < 10 {
                 entry.1.push(label.clone());
             }
         }
-        if text.height < SILK_TEXT_HEIGHT_MM - EPS {
+        if under(text.height, height_limit) {
             let entry = low_text.entry(format!("{:.3}", text.height)).or_default();
             entry.0 += 1;
             if entry.1.len() < 10 {
@@ -1589,9 +1799,9 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
             "silkscreen_line_width",
             "warning",
             owners.keys().take(10).cloned().collect::<Vec<_>>().join(", "),
-            format!("{count} silkscreen line(s) are {width} mm wide, under JLCPCB's {SILK_LINE_MM} mm"),
+            format!("{count} silkscreen line(s) are {width} mm wide, under {fab_house}'s {line_shown} mm"),
             "Widen the lines, or expect them printed thinner or broken",
-            json!({ "width_mm": width.parse::<f64>().unwrap_or(0.0), "count": count, "owners": owners.len(), "limit_mm": SILK_LINE_MM }),
+            json!({ "width_mm": width.parse::<f64>().unwrap_or(0.0), "count": count, "owners": owners.len(), "limit_mm": line_limit }),
         ));
     }
     for (thickness, (count, examples)) in &thin_text {
@@ -1599,9 +1809,9 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
             "silkscreen_text_thickness",
             "warning",
             examples.join(", "),
-            format!("{count} silkscreen text(s) have a {thickness} mm stroke, under JLCPCB's {SILK_LINE_MM} mm line width"),
+            format!("{count} silkscreen text(s) have a {thickness} mm stroke, under {fab_house}'s {line_shown} mm line width"),
             "Thicken the text stroke",
-            json!({ "thickness_mm": thickness.parse::<f64>().unwrap_or(0.0), "count": count, "limit_mm": SILK_LINE_MM }),
+            json!({ "thickness_mm": thickness.parse::<f64>().unwrap_or(0.0), "count": count, "limit_mm": line_limit }),
         ));
     }
     for (height, (count, examples)) in &low_text {
@@ -1609,9 +1819,9 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
             "silkscreen_text_height",
             "warning",
             examples.join(", "),
-            format!("{count} silkscreen text(s) are {height} mm high, under JLCPCB's {SILK_TEXT_HEIGHT_MM} mm"),
+            format!("{count} silkscreen text(s) are {height} mm high, under {fab_house}'s {height_shown} mm"),
             "Make the text taller",
-            json!({ "height_mm": height.parse::<f64>().unwrap_or(0.0), "count": count, "limit_mm": SILK_TEXT_HEIGHT_MM }),
+            json!({ "height_mm": height.parse::<f64>().unwrap_or(0.0), "count": count, "limit_mm": height_limit }),
         ));
     }
     let widths: BTreeMap<String, usize> =
@@ -1619,12 +1829,12 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
             *m.entry(format!("{:.3}", l.width)).or_default() += 1;
             m
         });
-    Check::new(
+    Some(Check::new(
         "silkscreen",
         json!({
-            "limit_mm": SILK_LINE_MM,
-            "text_height_limit_mm": SILK_TEXT_HEIGHT_MM,
-            "limit_source": "Silkscreen 'Minimum Line Width' 0.15 mm; 'Minimum text height' 1.0 mm (40 mil)",
+            "limit_mm": line_limit,
+            "text_height_limit_mm": height_limit,
+            "limit_source": limit_source(&[line_row, height_row]),
             "lines": board.silk_lines.len(),
             "line_widths_mm": widths,
             "texts": board.silk_texts.len(),
@@ -1632,7 +1842,7 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
         board.silk_lines.len() + board.silk_texts.len(),
         &board.silk_not_measured,
         findings,
-    )
+    ))
 }
 
 /// Why the pads' mask expansion cannot be read off the board alone: custom
@@ -1672,30 +1882,56 @@ pub(crate) fn mask_rules_not_measured(
     out
 }
 
-/// Run every check of the profile on a parsed saved board. `Err` names why
+/// Run every check of the profile on a parsed saved board. `track_width` is
+/// why the caller did not compare that limit, if it did not. `Err` names why
 /// the profile does not apply to this board.
 pub(crate) fn run(
     tree: &SexpNode,
-    mask_color: Option<&str>,
+    limits: &Limits,
+    color_override: Option<&str>,
     mask_rules: NotMeasured,
+    track_width: Option<Unchecked>,
 ) -> Result<Value, String> {
+    let profile = limits.profile;
     let mut board = read_board(tree);
-    if board.copper_layers != 2 {
+    if let Some(layers) = profile.copper_layers.filter(|n| *n != board.copper_layers) {
         return Err(format!(
-            "the {PROFILE_ID} profile holds JLCPCB's 2-layer limits, and this board has {} copper layers",
-            board.copper_layers
+            "the {} profile holds {}'s {layers}-layer limits, and this board has {} copper layers",
+            profile.id, profile.fab_house, board.copper_layers
         ));
     }
     board.mask_not_measured.0.extend(mask_rules.0);
-    let (overlap, spacing) = check_holes(&board);
-    let checks = [
-        overlap,
+    let colors = side_colors(&board, color_override).map(mask_color);
+    let (overlap, spacing) = check_holes(&board, limits);
+    let checks: Vec<Check> = [
+        Some(overlap),
         spacing,
-        check_hole_to_edge(&board),
-        check_mask_bridges(&board, mask_color),
-        check_silkscreen(&board),
-    ];
-    let complete = checks.iter().all(|c| c.summary["status"] == "ran");
+        check_hole_to_edge(&board, limits),
+        check_mask_bridges(&board, limits, color_override),
+        check_silkscreen(&board, limits),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let could_not_run = |limit: Limit| {
+        let name = check_of(limit).filter(|_| profile.gives(limit))?;
+        let mut run = checks.iter();
+        run.find(|c| c.summary["check"] == name && c.summary["status"] == "unavailable")?;
+        let reason = format!("the {name} check could not measure anything: see its entry");
+        Some(Unchecked::new(limit, None, reason))
+    };
+    let others = Limit::ALL
+        .into_iter()
+        .filter(|limit| *limit != Limit::TrackWidth)
+        .filter_map(|limit| {
+            limits
+                .unchecked(limit, &colors)
+                .or_else(|| could_not_run(limit))
+        });
+    let unchecked: Vec<Unchecked> = track_width.into_iter().chain(others).collect();
+    // A limit the profile never gave was not asked for, only named.
+    let complete = checks.iter().all(|c| c.summary["status"] == "ran")
+        && !unchecked.iter().any(|u| profile.gives(u.limit));
     let mut findings = Vec::new();
     let mut summaries = Vec::new();
     for check in checks {
@@ -1703,9 +1939,10 @@ pub(crate) fn run(
         summaries.push(check.summary);
     }
     Ok(json!({
-        "id": PROFILE_ID,
-        "source": { "page": LIMITS_PAGE, "doc": LIMITS_DOC, "read": CAPABILITIES_READ, "board": "2-layer, 1 oz copper" },
+        "id": profile.id,
+        "source": profile.source,
         "complete": complete,
+        "not_measured": unchecked.iter().map(Unchecked::to_json).collect::<Vec<_>>(),
         "checks": summaries,
         "violation_count": findings.len(),
         "findings": findings,

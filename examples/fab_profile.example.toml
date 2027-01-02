@@ -1,0 +1,52 @@
+# A fab capability profile for audit_manufacturing(profile_path="...").
+# The fab and every figure here are made up: copy yours from your fab's own page.
+# The format is described in docs/FAB_PROFILES.md.
+schema_version = 1
+id = "acme_standard"
+fab_house = "Acme PCB"
+
+[source]
+page = "Acme PCB capability page, standard service"
+
+# The first row that is for the board applies, so the special cases come first.
+[[limits.track_width]]
+min_mm = 0.127
+max_copper_layers = 2
+max_copper_weight_oz = 1
+source = "Minimum track, 1 and 2 layers, 1 oz: 5 mil"
+
+[[limits.track_width]]
+min_mm = 0.1
+max_copper_weight_oz = 1
+source = "Minimum track, multilayer, 1 oz: 0.1 mm"
+
+[[limits.track_width]]
+min_mm = 0.2
+max_copper_weight_oz = 2
+source = "Minimum track, 2 oz: 0.2 mm"
+
+[[limits.drill_diameter]]
+min_mm = 0.2
+source = "Smallest drill: 0.2 mm"
+
+[[limits.hole_to_hole]]
+min_mm = 0.25
+source = "Hole to hole: 0.25 mm"
+
+[[limits.hole_to_edge]]
+min_mm = 0.3
+source = "Hole to routed edge: 0.3 mm"
+
+[[limits.solder_mask_bridge]]
+min_mm = 0.1
+solder_mask_colors = ["Green"]
+source = "Mask bridge, green: 0.1 mm"
+
+[[limits.solder_mask_bridge]]
+min_mm = 0.15
+solder_mask_colors = ["Black", "White"]
+source = "Mask bridge, black and white: 0.15 mm"
+
+[[limits.silkscreen_line_width]]
+min_mm = 0.12
+source = "Legend line: 0.12 mm"

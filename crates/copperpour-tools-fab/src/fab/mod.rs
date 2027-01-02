@@ -2,18 +2,22 @@
 //!
 //! Most of what differs between fab houses is numbers: design-rule limits and
 //! a rough price model. Each fab house is one [`FabProfile`], so adding one
-//! that differs only in those numbers is one table entry.
+//! that differs only in those numbers is one table entry and its file of limits
+//! in `capability/`.
 //!
 //! Only JLCPCB has assembly output of its own, in [`jlcpcb`]. Every other fab
 //! house gets KiCad's native BOM and position files. [`AssemblyFormat`] holds
 //! that choice, so `export_manufacturing_package` doesn't branch on the fab
 //! house itself.
 
+pub mod capability;
 pub(crate) mod jlcpcb;
 
 use crate::tools::{ToolContext, cli};
+use capability::{BoardKind, CapabilityProfile, Limit};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// A footprint a BOM lists, by reference and LCSC field.
 pub(crate) struct BomFootprint {
@@ -26,11 +30,8 @@ pub(crate) struct BomFootprint {
 pub struct FabProfile {
     /// The `fab_house` value that selects this profile.
     pub id: &'static str,
-    /// The narrowest trace the fab house builds in 1 oz copper, in mm.
-    min_trace_mm: f64,
-    /// The same for more than two copper layers, where the fab house publishes
-    /// a figure of its own.
-    multilayer_min_trace_mm: Option<f64>,
+    /// What the fab house can build. Each gives a track width for any board.
+    limits: &'static LazyLock<CapabilityProfile>,
     /// How `estimate_cost` prices an order.
     pub(crate) cost_model: &'static CostModel,
     /// What `export_manufacturing_package` writes for assembly.
@@ -161,38 +162,31 @@ const GENERIC_COSTS: CostModel = CostModel {
     components: ComponentPrice::None,
 };
 
-const PROFILES: &[FabProfile] = &[
+static PROFILES: &[FabProfile] = &[
     FabProfile {
         id: "jlcpcb",
-        // JLCPCB's PCB capabilities page, "Min. track width and spacing
-        // (1 oz)", read on 2026-12-25: 0.10 mm for 1- and 2-layer boards and
-        // 0.09 mm for multilayer ones.
-        min_trace_mm: 0.1,
-        multilayer_min_trace_mm: Some(0.09),
+        limits: &capability::JLCPCB,
         cost_model: &JLCPCB_COSTS,
         assembly: AssemblyFormat::Jlcpcb,
     },
     FabProfile {
         id: "oshpark",
-        min_trace_mm: 0.152,
-        multilayer_min_trace_mm: None,
+        limits: &capability::OSHPARK,
         cost_model: &GENERIC_COSTS,
         assembly: AssemblyFormat::KicadNative,
     },
     FabProfile {
         id: "pcbway",
-        min_trace_mm: 0.1,
-        multilayer_min_trace_mm: None,
+        limits: &capability::PCBWAY,
         cost_model: &PCBWAY_COSTS,
         assembly: AssemblyFormat::KicadNative,
     },
 ];
 
 /// For any `fab_house` without a profile of its own, `generic` included.
-const GENERIC: FabProfile = FabProfile {
+static GENERIC: FabProfile = FabProfile {
     id: "generic",
-    min_trace_mm: 0.15,
-    multilayer_min_trace_mm: None,
+    limits: &capability::GENERIC,
     cost_model: &GENERIC_COSTS,
     assembly: AssemblyFormat::KicadNative,
 };
@@ -210,9 +204,15 @@ impl FabProfile {
     /// The narrowest trace the fab house builds in 1 oz copper on a board with
     /// `copper_layers` copper layers, in mm.
     pub fn min_trace_mm(&self, copper_layers: usize) -> f64 {
-        self.multilayer_min_trace_mm
-            .filter(|_| copper_layers > 2)
-            .unwrap_or(self.min_trace_mm)
+        let board = BoardKind {
+            copper_layers,
+            copper_weight_oz: 1.0,
+            solder_mask_color: None,
+        };
+        self.limits
+            .row(Limit::TrackWidth, &board)
+            .expect("a built-in fab house gives a track width for any board")
+            .min_mm
     }
 
     /// The note for a response that names `fab_house` but used the generic

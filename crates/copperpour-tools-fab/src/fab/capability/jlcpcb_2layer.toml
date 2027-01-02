@@ -1,0 +1,45 @@
+# The limits and their rows are explained in docs/JLCPCB_2_LAYER_PROFILE.md.
+# It gives no track width: `fab_house` jlcpcb, which it goes with, does.
+schema_version = 1
+id = "jlcpcb_2layer"
+fab_house = "JLCPCB"
+copper_layers = 2
+
+[source]
+page = "JLCPCB PCB capabilities page"
+doc = "docs/JLCPCB_2_LAYER_PROFILE.md"
+read = "2026-11-29"
+board = "2-layer, 1 oz copper"
+
+[[limits.hole_to_hole]]
+min_mm = 0.45
+source = "'Pad Hole-to-Hole Spacing' 0.45 mm"
+
+[[limits.via_hole_to_hole]]
+min_mm = 0.2
+source = "'Via Hole-to-Hole Spacing' 0.2 mm between two vias"
+
+# Not published. A routed edge may lie 0.2 mm from where it is drawn and a hole
+# 0.075 mm, so a web thinner than their sum can be cut through by the
+# tolerances alone.
+[[limits.hole_to_edge]]
+min_mm = 0.275
+source = "Derived, not published: 'Dimension tolerance for routed board edges ±0.2 mm (regular precision)' plus 'Hole Position Tolerance ±0.075 mm'"
+
+[[limits.solder_mask_bridge]]
+min_mm = 0.10
+solder_mask_colors = ["Green", "Red", "Yellow", "Blue", "Purple"]
+source = "'Soldermask bridge' (1 oz), published as a minimum pad spacing: 0.10 mm for green, red, yellow, blue, purple; 0.13 mm for black, white. Compared here with the mask left between openings, which is less than the pad spacing by both expansions"
+
+[[limits.solder_mask_bridge]]
+min_mm = 0.13
+solder_mask_colors = ["Black", "White"]
+source = "'Soldermask bridge' (1 oz), published as a minimum pad spacing: 0.10 mm for green, red, yellow, blue, purple; 0.13 mm for black, white. Compared here with the mask left between openings, which is less than the pad spacing by both expansions"
+
+[[limits.silkscreen_line_width]]
+min_mm = 0.15
+source = "Silkscreen 'Minimum Line Width' 0.15 mm"
+
+[[limits.silkscreen_text_height]]
+min_mm = 1.0
+source = "'Minimum text height' 1.0 mm (40 mil)"
