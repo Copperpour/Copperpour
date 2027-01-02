@@ -1,11 +1,15 @@
 //! `get_solder_mask_settings` and `set_solder_mask_settings`: the board's
-//! Board Setup > Solder Mask/Paste mask values.
+//! Board Setup > Solder Mask/Paste mask values, and whether its vias are filled
+//! and capped (IPC-4761 type VII).
 //!
 //! KiCad keeps all but one in the board file's `(setup …)`:
 //! `pad_to_mask_clearance` (the expansion), `solder_mask_min_width` (written
 //! only when not zero) and `allow_soldermask_bridges_in_footprints`
 //! (`PCB_IO_KICAD_SEXPR::formatSetup`; the order is shown by
-//! `tests/fixtures/solder_mask_settings_kicad10.kicad_pcb`). KiCad 10's IPC API
+//! `tests/fixtures/solder_mask_settings_kicad10.kicad_pcb`). The same function
+//! always writes `capping` and `filling`, after `plugging`; a board without
+//! them has neither. They are the board's default for a via that says nothing
+//! itself. KiCad 10's IPC API
 //! has no command for board design settings (`BoardDesignRules` is an empty
 //! message), so the write is to a board KiCad does not hold open, as
 //! `set_board_stackup` does: a dry run returns a `plan_revision`, kicad-cli
@@ -50,6 +54,8 @@ const BRIDGES: &str = "allow_soldermask_bridges_in_footprints";
 /// final word: the kicad-cli round trip refuses anything it changes.
 const EXPANSION_RANGE_MM: (f64, f64) = (-1.0, 1.0);
 const MIN_WIDTH_RANGE_MM: (f64, f64) = (0.0, 10.0);
+const CAPPING: &str = "capping";
+const FILLING: &str = "filling";
 const MASK_TO_COPPER: &str = "mask_to_copper_clearance_mm";
 const MASK_TO_COPPER_KEY: [&str; 4] = [
     "board",
@@ -65,6 +71,9 @@ const MASK_TO_COPPER_RANGE_MM: (f64, f64) = (0.0, 25.0);
 /// saved in an older format goes to a KiCad whose parser refuses the node,
 /// so it is not written.
 const BRIDGES_FLAG_VERSION: u64 = 20220815;
+/// The board file format that added `capping` and `filling` to `(setup …)`
+/// ("ipc-4761 via protection features", same history).
+const VIA_PROTECTION_VERSION: u64 = 20250228;
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![get_tool(), set_tool()]
@@ -75,7 +84,9 @@ fn get_tool() -> ToolDef {
         "get_solder_mask_settings",
         "Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the \
          saved .kicad_pcb: the mask expansion (pad_to_mask_clearance), the minimum mask web \
-         width, whether solder mask bridges are allowed inside footprints, the mask colours in \
+         width, whether solder mask bridges are allowed inside footprints, whether vias are \
+         filled and capped by the board's default (true only if both are; via_capping and \
+         via_filling are added when they differ), the mask colours in \
          the stackup, and how many pads and footprints override the expansion with their own \
          margin; and from the sibling .kicad_pro the solder mask to copper clearance, 0 where \
          it holds none. Unsaved KiCad editor changes are excluded.",
@@ -98,8 +109,12 @@ fn set_tool() -> ToolDef {
         "Set the board's solder mask settings (Board Setup > Solder Mask/Paste) in a board \
          KiCad does not hold open: 'expansion_mm' (pad_to_mask_clearance; JLCPCB asks for 0, \
          1:1 openings), 'min_web_width_mm' (solder_mask_min_width), \
-         'allow_bridges_in_footprints' and 'mask_to_copper_clearance_mm'. A value left out is \
-         kept. Pads and footprints with \
+         'allow_bridges_in_footprints', 'vias_filled_and_capped' and \
+         'mask_to_copper_clearance_mm'. A value left out is kept. \
+         'vias_filled_and_capped' sets the board's default (capping …) and (filling …), \
+         IPC-4761 type VII, and needs format 20250228 or later; KiCad 10's drill, IPC-2581, \
+         ODB++ and STEP exports read only each via's own setting, not this default, so tell \
+         the fab too. Pads and footprints with \
          their own mask margin keep it. The default dry run returns the current and new values \
          and a plan_revision; apply with dry_run=false and that plan_revision as \
          expected_plan_revision. kicad-cli first loads and saves a copy, and nothing is \
@@ -115,6 +130,7 @@ fn set_tool() -> ToolDef {
                 "expansion_mm": { "type": "number", "minimum": EXPANSION_RANGE_MM.0, "maximum": EXPANSION_RANGE_MM.1, "description": "Solder mask expansion round every pad, in mm (pad_to_mask_clearance)" },
                 "min_web_width_mm": { "type": "number", "minimum": MIN_WIDTH_RANGE_MM.0, "maximum": MIN_WIDTH_RANGE_MM.1, "description": "Minimum solder mask web width in mm; KiCad merges openings closer than this when it plots (solder_mask_min_width)" },
                 "allow_bridges_in_footprints": { "type": "boolean", "description": "Allow solder mask bridges between pads of one footprint" },
+                "vias_filled_and_capped": { "type": "boolean", "description": "Board default: vias are filled and capped (sets both capping and filling)" },
                 "mask_to_copper_clearance_mm": { "type": "number", "minimum": MASK_TO_COPPER_RANGE_MM.0, "maximum": MASK_TO_COPPER_RANGE_MM.1, "description": "Solder mask to copper clearance in mm, in the sibling .kicad_pro; set in a call of its own" },
                 "dry_run": { "type": "boolean", "default": true, "description": "Plan only (default); false applies" },
                 "expected_plan_revision": { "type": "string", "description": "Required for apply; the plan_revision of a current dry run" }
@@ -129,21 +145,29 @@ fn set_tool() -> ToolDef {
 
 // ─── Reading ──────────────────────────────────────────────────────────────────
 
-/// The three values, in nanometres as KiCad stores lengths.
+/// The board file's values, lengths in nanometres as KiCad stores them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MaskSettings {
     expansion_nm: i64,
     min_width_nm: i64,
     bridges: bool,
+    capping: bool,
+    filling: bool,
 }
 
 impl MaskSettings {
     fn json(&self) -> Value {
-        json!({
+        let mut values = json!({
             "expansion_mm": nm_to_mm(self.expansion_nm),
             "min_web_width_mm": nm_to_mm(self.min_width_nm),
             "allow_bridges_in_footprints": self.bridges,
-        })
+            "vias_filled_and_capped": self.capping && self.filling,
+        });
+        if self.capping != self.filling {
+            values["via_capping"] = json!(self.capping);
+            values["via_filling"] = json!(self.filling);
+        }
+        values
     }
 }
 
@@ -160,25 +184,30 @@ fn length(setup: &SexpNode, tag: &str) -> Result<i64, String> {
     }
 }
 
-/// The values a board text holds; KiCad's defaults (0, 0, no) for nodes it
+fn flag(setup: &SexpNode, tag: &str) -> Result<bool, String> {
+    match setup.find(tag) {
+        None => Ok(false),
+        Some(node) => match node.get(1).and_then(SexpNode::as_str) {
+            Some("yes") => Ok(true),
+            Some("no") => Ok(false),
+            _ => Err(format!("({tag} …) is neither yes nor no")),
+        },
+    }
+}
+
+/// The values a board text holds; KiCad's defaults (0 and no) for nodes it
 /// leaves out.
 fn read_settings(text: &str) -> Result<MaskSettings, String> {
     let tree = parse_sexp(text).map_err(|error| format!("the board does not parse: {error}"))?;
     let setup = tree
         .find("setup")
         .ok_or("the board has no (setup …) block")?;
-    let bridges = match setup.find(BRIDGES) {
-        None => false,
-        Some(node) => match node.get(1).and_then(SexpNode::as_str) {
-            Some("yes") => true,
-            Some("no") => false,
-            _ => return Err(format!("({BRIDGES} …) is neither yes nor no")),
-        },
-    };
     Ok(MaskSettings {
         expansion_nm: length(setup, EXPANSION)?,
         min_width_nm: length(setup, MIN_WIDTH)?,
-        bridges,
+        bridges: flag(setup, BRIDGES)?,
+        capping: flag(setup, CAPPING)?,
+        filling: flag(setup, FILLING)?,
     })
 }
 
@@ -308,6 +337,7 @@ struct Request {
     expansion_nm: Option<i64>,
     min_width_nm: Option<i64>,
     bridges: Option<bool>,
+    vias_filled_and_capped: Option<bool>,
     mask_to_copper_nm: Option<i64>,
 }
 
@@ -334,13 +364,14 @@ impl Request {
             expansion_nm: length("expansion_mm", EXPANSION_RANGE_MM)?,
             min_width_nm: length("min_web_width_mm", MIN_WIDTH_RANGE_MM)?,
             bridges: opt_bool_flag(args, "allow_bridges_in_footprints")?,
+            vias_filled_and_capped: opt_bool_flag(args, "vias_filled_and_capped")?,
             mask_to_copper_nm: length("mask_to_copper_clearance_mm", MASK_TO_COPPER_RANGE_MM)?,
         };
         if request == Request::default() {
             return Err(invalid_arg(
                 "expansion_mm",
                 "give at least one of expansion_mm, min_web_width_mm, \
-                 allow_bridges_in_footprints, mask_to_copper_clearance_mm",
+                 allow_bridges_in_footprints, vias_filled_and_capped, mask_to_copper_clearance_mm",
             ));
         }
         if request.mask_to_copper_nm.is_some() && request.changes_board() {
@@ -353,7 +384,10 @@ impl Request {
     }
 
     fn changes_board(&self) -> bool {
-        self.expansion_nm.is_some() || self.min_width_nm.is_some() || self.bridges.is_some()
+        self.expansion_nm.is_some()
+            || self.min_width_nm.is_some()
+            || self.bridges.is_some()
+            || self.vias_filled_and_capped.is_some()
     }
 
     fn applied_to(&self, current: MaskSettings) -> MaskSettings {
@@ -361,6 +395,8 @@ impl Request {
             expansion_nm: self.expansion_nm.unwrap_or(current.expansion_nm),
             min_width_nm: self.min_width_nm.unwrap_or(current.min_width_nm),
             bridges: self.bridges.unwrap_or(current.bridges),
+            capping: self.vias_filled_and_capped.unwrap_or(current.capping),
+            filling: self.vias_filled_and_capped.unwrap_or(current.filling),
         }
     }
 }
@@ -457,6 +493,7 @@ fn put(text: &str, tag: &str, value: Option<String>, after: &[&str]) -> Result<S
 
 /// `text` holding `target`, its nodes in the order KiCad writes them.
 fn edited(text: &str, target: MaskSettings) -> Result<String, String> {
+    let current = read_settings(text)?;
     let text = put(
         text,
         EXPANSION,
@@ -470,12 +507,23 @@ fn edited(text: &str, target: MaskSettings) -> Result<String, String> {
         (target.min_width_nm != 0).then(|| mm_text(target.min_width_nm)),
         &[EXPANSION],
     )?;
-    put(
+    let yes_no = |value: bool| Some(if value { "yes" } else { "no" }.to_string());
+    let mut text = put(
         &text,
         BRIDGES,
-        Some(if target.bridges { "yes" } else { "no" }.to_string()),
+        yes_no(target.bridges),
         &[MIN_WIDTH, EXPANSION],
-    )
+    )?;
+    // Only a change is written: a board in an older format without these
+    // nodes must not get them from a request that leaves them out.
+    if target.capping != current.capping {
+        let after = ["plugging", "covering", "tenting", BRIDGES];
+        text = put(&text, CAPPING, yes_no(target.capping), &after)?;
+    }
+    if target.filling != current.filling {
+        text = put(&text, FILLING, yes_no(target.filling), &[CAPPING])?;
+    }
+    Ok(text)
 }
 
 /// `None` when kicad-cli loads `next` and saves it holding `target`, else why
@@ -511,19 +559,19 @@ async fn kicad_round_trip(
     })
 }
 
-/// Why a board saved in a format older than [`BRIDGES_FLAG_VERSION`] is not
-/// written; `None` for a board KiCad 7 or later saved.
-fn older_than_the_bridges_flag(text: &str) -> Option<String> {
+/// Why a board saved in a format older than `first`, the first with
+/// `(node …)`, is not written; `None` for a board in that format or a later one.
+fn older_than(text: &str, first: u64, node: &str) -> Option<String> {
     let version = parse_sexp(text)
         .ok()?
         .find_str("version")
         .and_then(|v| v.parse::<u64>().ok());
-    if version.is_some_and(|version| version >= BRIDGES_FLAG_VERSION) {
+    if version.is_some_and(|version| version >= first) {
         return None;
     }
     Some(format!(
-        "its file format, version {}, is older than {BRIDGES_FLAG_VERSION}, the first with \
-         ({BRIDGES} …), and the KiCad that wrote it would refuse the board. Open and save the \
+        "its file format, version {}, is older than {first}, the first with \
+         ({node} …), and the KiCad that wrote it would refuse the board. Open and save the \
          board in KiCad 10, or run kicad-cli pcb upgrade on it, then retry",
         version.map_or("none".to_string(), |v| v.to_string())
     ))
@@ -579,13 +627,17 @@ async fn handle_set(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolR
         Ok(current) => current,
         Err(reason) => return Ok(malformed(&board, &set_action, reason)),
     };
-    if let Some(reason) = older_than_the_bridges_flag(&read) {
+    if let Some(reason) = older_than(&read, BRIDGES_FLAG_VERSION, BRIDGES).or_else(|| {
+        request
+            .vias_filled_and_capped
+            .and_then(|_| older_than(&read, VIA_PROTECTION_VERSION, CAPPING))
+    }) {
         return Ok(plan_blocked(&board, reason));
     }
     let target = request.applied_to(current);
     let values = format!(
-        "{},{},{}",
-        target.expansion_nm, target.min_width_nm, target.bridges
+        "{},{},{},{},{}",
+        target.expansion_nm, target.min_width_nm, target.bridges, target.capping, target.filling
     );
     let revision = plan_revision(&board, &read, &values)?;
     let next = match edited(&read, target) {
