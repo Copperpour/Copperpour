@@ -422,6 +422,7 @@ mod tests {
                     "get_tuning_profiles",
                     "set_tuning_profile",
                     "delete_tuning_profile",
+                    "list_net_chains",
                 ],
             ),
             ("verification", &["run_drc", "get_drc_violations"]),

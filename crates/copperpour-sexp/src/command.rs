@@ -662,12 +662,10 @@ impl SchematicCommand {
                         .cloned()
                         .map(ItemAnchor::Before)
                         .unwrap_or_else(|| {
-                            if items[index + 1..].iter().any(|candidate| {
-                                matches!(
-                                    candidate.kind.as_deref(),
-                                    Some("sheet_instances" | "symbol_instances" | "embedded_fonts")
-                                )
-                            }) {
+                            if items[index + 1..]
+                                .iter()
+                                .any(|candidate| is_footer_tag(candidate.kind.as_deref()))
+                            {
                                 ItemAnchor::BeforeFooter
                             } else {
                                 ItemAnchor::EndOfDocument
@@ -1095,6 +1093,13 @@ fn validate_changes(changes: &[ItemChange]) -> Result<(), SexpError> {
     Ok(())
 }
 
+fn is_footer_tag(tag: Option<&str>) -> bool {
+    matches!(
+        tag,
+        Some("net_chain" | "sheet_instances" | "symbol_instances" | "embedded_fonts")
+    )
+}
+
 fn insertion_point(
     source: &str,
     items: &[DocumentItem<'_>],
@@ -1107,12 +1112,10 @@ fn insertion_point(
             Ok((item.start, String::new(), format!("\n{indent}")))
         }
         ItemAnchor::BeforeFooter => {
-            if let Some(item) = items.iter().find(|item| {
-                matches!(
-                    item.kind.as_deref(),
-                    Some("sheet_instances" | "symbol_instances" | "embedded_fonts")
-                )
-            }) {
+            if let Some(item) = items
+                .iter()
+                .find(|item| is_footer_tag(item.kind.as_deref()))
+            {
                 let indent = line_indent(source, item.start);
                 Ok((item.start, String::new(), format!("\n{indent}")))
             } else {
@@ -2381,5 +2384,85 @@ mod tests {
             let (restored, _) = prepare_command(path, &edited, &outcome.inverse).unwrap();
             assert_eq!(restored, source);
         }
+    }
+
+    #[test]
+    fn before_footer_inserts_before_kicad11_net_chains_and_preserves_them() {
+        let source =
+            include_str!("../../copperpour-core/tests/fixtures/net_chains_kicad11.kicad_sch");
+        let path = Path::new("net_chains.kicad_sch");
+        let chain1_start = source.find("(net_chain \"CHAIN_1\"").unwrap();
+        let chain_end = source.find("(sheet_instances").unwrap();
+        let original_chains = &source[chain1_start..chain_end];
+
+        let wire = crate::schematic::format_wire_with_uuid(10.0, 10.0, 20.0, 10.0, "wire-chain");
+        let inserted = SchematicCommand::insert_item(
+            source,
+            format!("\n\t{wire}\n"),
+            ItemAnchor::BeforeFooter,
+            "Add wire",
+        )
+        .unwrap();
+        let (edited, _) = prepare_command(path, source, &inserted).unwrap();
+        let wire_pos = edited.find("wire-chain").expect("inserted wire present");
+        let edited_chain1 = edited.find("(net_chain \"CHAIN_1\"").unwrap();
+        let edited_sheet_instances = edited.find("(sheet_instances").unwrap();
+        assert!(
+            wire_pos < edited_chain1,
+            "new item must precede (net_chain ...)"
+        );
+        assert_eq!(
+            &edited[edited_chain1..edited_sheet_instances],
+            original_chains
+        );
+
+        let items = document_items(source).unwrap();
+        let last_item_id = items
+            .iter()
+            .rev()
+            .find_map(|item| item.id.clone())
+            .expect("last UUID-owned item");
+        let deleted =
+            SchematicCommand::delete_items(source, vec![last_item_id], "Delete last item").unwrap();
+        let (after_delete, outcome) = prepare_command(path, source, &deleted).unwrap();
+        assert_eq!(
+            outcome.inverse.changes[0].anchor,
+            ItemAnchor::BeforeFooter,
+            "deleting the last item before (net_chain ...) must anchor its inverse BeforeFooter"
+        );
+        let del_chain1 = after_delete.find("(net_chain \"CHAIN_1\"").unwrap();
+        let del_sheet_instances = after_delete.find("(sheet_instances").unwrap();
+        assert_eq!(
+            &after_delete[del_chain1..del_sheet_instances],
+            original_chains
+        );
+
+        // Derived variant where only `(net_chain ...)` blocks follow the last
+        // UUID-owned item, so the delete-site footer check cannot rely on
+        // `(sheet_instances ...)`.
+        let sheet_instances_start = source.find("\t(sheet_instances").unwrap();
+        let chain_only_footer = format!("{})\n", &source[..sheet_instances_start]);
+        let footer_items = document_items(&chain_only_footer).unwrap();
+        let footer_last_id = footer_items
+            .iter()
+            .rev()
+            .find_map(|item| item.id.clone())
+            .expect("last UUID-owned item before net_chain-only footer");
+        let deleted_only = SchematicCommand::delete_items(
+            &chain_only_footer,
+            vec![footer_last_id],
+            "Delete last item before net_chain footer",
+        )
+        .unwrap();
+        let (after_delete_only, outcome_only) =
+            prepare_command(path, &chain_only_footer, &deleted_only).unwrap();
+        assert_eq!(
+            outcome_only.inverse.changes[0].anchor,
+            ItemAnchor::BeforeFooter,
+            "deleting the last item when only (net_chain ...) follows must anchor BeforeFooter"
+        );
+        let (restored, _) =
+            prepare_command(path, &after_delete_only, &outcome_only.inverse).unwrap();
+        assert_eq!(restored, chain_only_footer);
     }
 }

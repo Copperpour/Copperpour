@@ -140,6 +140,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_solder_mask_settings",
     "get_tuning_profiles",
     "list_custom_rules",
+    "list_net_chains",
     // autorouting
     "plan_routed_board_import",
     "plan_specctra_ses_import",

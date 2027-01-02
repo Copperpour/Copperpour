@@ -605,6 +605,8 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
             &dru_s,
         ),
         ("list_custom_rules", json!({ "board": valid_pcb_s }), &dru_s),
+        ("list_net_chains", json!({ "board": pcb_s }), &pcb_s),
+        ("list_net_chains", json!({ "schematic": sch_s }), &sch_s),
         (
             "get_solder_mask_settings",
             json!({ "board": pcb_s }),
@@ -759,6 +761,16 @@ async fn migrated_tools_preserve_not_found_behavior_via_served_dispatch() {
             "delete_custom_rule",
             json!({ "board": valid_pcb.display().to_string(), "name": "r1" }),
             &missing_dru,
+        ),
+        (
+            "list_net_chains",
+            json!({ "board": missing_pcb.display().to_string() }),
+            &missing_pcb,
+        ),
+        (
+            "list_net_chains",
+            json!({ "schematic": missing_sch.display().to_string() }),
+            &missing_sch,
         ),
         (
             "add_mounting_hole",

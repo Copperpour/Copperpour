@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod hex;
 pub mod layers;
 pub mod net;
+pub mod net_chains;
 pub mod parser;
 pub mod paths;
 pub mod prettify;
