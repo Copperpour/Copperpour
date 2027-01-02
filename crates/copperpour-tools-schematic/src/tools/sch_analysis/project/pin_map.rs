@@ -2,8 +2,12 @@
 //! project answer resolves each symbol pin's pad as eeschema's
 //! `SCH_PIN::GetEffectivePadNumber` does for the default variant.
 
+use crate::tools::footprint_text;
+use crate::tools::library::{is_lib_id, resolve_footprint_path};
 use copperpour_sexp::SexpNode;
-use std::collections::BTreeMap;
+use copperpour_sexp::parser::parse_sexp;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Mode {
@@ -122,4 +126,25 @@ pub(super) fn pin_pads(
         pads.insert((*pin).to_owned(), (*pad).to_owned());
     }
     Ok(pads)
+}
+
+/// The pad numbers of a footprint in the library tables of the project at
+/// `root`. Empty when it is not found or is not one whole footprint, and then
+/// KiCad takes every pin to have a pad of its own number.
+pub(super) fn footprint_pads(footprint: &str, root: &Path) -> BTreeSet<String> {
+    let read = || {
+        let path = resolve_footprint_path(footprint, root.parent()).ok()?;
+        let source = std::fs::read_to_string(path).ok()?;
+        parse_sexp(&footprint_text(&source)).ok()
+    };
+    let footprint = is_lib_id(footprint).then(read).flatten();
+    let Some(footprint) = footprint.filter(|f| matches!(f.head(), Some("footprint" | "module")))
+    else {
+        return BTreeSet::new();
+    };
+    let pads = footprint.find_all("pad").into_iter();
+    pads.filter_map(|pad| pad.get(1)?.as_str())
+        .filter(|number| !number.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

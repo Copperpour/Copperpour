@@ -96,6 +96,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "schematic": { "type": "string" },
                     "scope": project::scope_schema(),
+                    "live_schematic": project::live_schema(),
                     "net": { "type": "string", "description": "Net name to query" },
                     "through_prefixes": Series::schema(),
                     "limit": Series::limit_schema()
@@ -124,6 +125,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "schematic": { "type": "string" },
                     "scope": project::scope_schema(),
+                    "live_schematic": project::live_schema(),
                     "reference": { "type": "string" },
                     "pin_number": { "type": "string" }
                 },
@@ -139,6 +141,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "schematic": { "type": "string" },
                     "scope": project::scope_schema(),
+                    "live_schematic": project::live_schema(),
                     "reference": { "type": "string" },
                     "pin_number": { "type": "string" }
                 },
@@ -154,6 +157,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "schematic": { "type": "string" },
                     "scope": project::scope_schema(),
+                    "live_schematic": project::live_schema(),
                     "reference": { "type": "string" }
                 },
                 "required": ["schematic", "reference"] }),
@@ -167,6 +171,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "schematic": { "type": "string" },
                     "scope": project::scope_schema(),
+                    "live_schematic": project::live_schema(),
                     "net": { "type": "string" }
                 },
                 "required": ["schematic", "net"] }),

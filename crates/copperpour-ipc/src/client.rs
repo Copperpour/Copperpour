@@ -52,6 +52,7 @@ mod footprints;
 mod gate;
 mod items;
 mod open_schematics;
+mod schematic_netlist;
 mod tracks;
 mod transport;
 mod unread_fields;

@@ -22,6 +22,7 @@ These features depend on the version:
 | `add_drc_exclusion` and `remove_drc_exclusion` | Refused | Available for a board saved by KiCad 11 |
 | `live_board` of `run_drc` and `get_drc_violations`: DRC of the open board, unsaved | Refused (`unsupported_capability`) | Available |
 | `live_schematic` of `run_erc`: ERC of the open schematic, unsaved | Refused (`unsupported_capability`) | Available |
+| `live_schematic` of `get_net_connections`, `get_pin_connections`, `get_pin_net_name`, `get_component_nets`, and `get_net_components` (`scope: "project"`): netlist of the open schematic, unsaved | Refused (`unsupported_capability`) | Available |
 | `get_gerber_info`, `compare_gerbers`, and `render_gerber_png` | Refused (`unsupported_capability`) | Available (`--strict`; `compare_gerbers` uses `--no-align` by default) |
 | File comparison (`compare_kicad_files`) | Refused (`unsupported_capability`) | Available |
 | `import_design` | Boards only, without a project file | Boards and schematics, as one project |
