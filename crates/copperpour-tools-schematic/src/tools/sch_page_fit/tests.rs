@@ -23,6 +23,7 @@ const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 mod overlap_ratios;
 
 mod annotations;
+mod sheet_file;
 
 struct Sheet {
     dir: tempfile::TempDir,

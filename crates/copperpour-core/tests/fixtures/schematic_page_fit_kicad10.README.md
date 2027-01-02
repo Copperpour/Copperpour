@@ -815,3 +815,84 @@ Frame-overflow checks against A4 landscape (top edge `12.0`, bottom edge `198.00
   `1.1413` at `2.5`.
 - Coverage unwrapped `text_box` `~{AB}` at `(50, 12.1)`, size `(20, 8)`, `width 0`: fits
   at `1.23`, top overflow `0.3017` at `2.0`.
+
+## Localized sheet file prefix (`rigid_block_move_kicad10.kicad_sch`)
+
+When a hierarchical sheet's `Sheetfile` (or KiCad 6 `Sheet file`) property has
+`(show_name no)`, KiCad draws the `File: ` prefix in the language of its user interface,
+which the sheet does not record. Across all 45 KiCad 10.0.9 locales installed on the test
+machine (`LANGUAGE=<code> kicad-cli sch export svg --exclude-drawing-sheet`), the prefix
+spans:
+
+- travel from 1.18 em (`ko`, `파일: `) to 8.04 em (`ta`, `கோப்பு: `) / 7.37 em (`fi`,
+  `Tiedosto: `);
+- left stroke bearing from 2/21 (`el`, `fi`, `zh_CN`) to 5/21 (`en`, `de`, `ro`, `ta`);
+- vertical reach up to 23/21 above baseline (`zh_CN`, `zh_TW`) and 10/21 below (`ro`,
+  `Fișier:`).
+
+The bounds below were measured on `rigid_block_move_kicad10.kicad_sch` (sheet file field
+at `(121.92, 114.935, 0)`, `left top`, size `1.27`):
+
+| Case | `LANGUAGE` | Drawn text | Ink bounds |
+| --- | --- | --- | --- |
+| default | `ko` | `파일: rigid_block_move_child_kicad10.kicad_sch` | (122.1859, 114.9112) to (163.4617, 116.757) |
+| default | `da` | `Fil: rigid_block_move_child_kicad10.kicad_sch` | (122.2463, 114.9112) to (165.8203, 116.757) |
+| default | `en` | `File: rigid_block_move_child_kicad10.kicad_sch` | (122.2463, 114.9112) to (166.9089, 116.757) |
+| default | `de` | `Datei: rigid_block_move_child_kicad10.kicad_sch` | (122.2463, 114.9112) to (168.2998, 116.757) |
+| default | `fi` | `Tiedosto: rigid_block_move_child_kicad10.kicad_sch` | (122.0649, 114.9112) to (171.3235, 116.757) |
+| default | `ro` | `Fișier: rigid_block_move_child_kicad10.kicad_sch` | (122.2463, 114.9112) to (168.6628, 116.8779) |
+| default | `zh_CN` | `文件: rigid_block_move_child_kicad10.kicad_sch` | (122.0649, 114.7298) to (167.2113, 116.757) |
+| default | `ta` | `கோப்பு: rigid_block_move_child_kicad10.kicad_sch` | (122.2463, 114.9112) to (172.1701, 116.757) |
+| at `(239.42, 114.935)` | `en` | `File: rigid_block_move_child_kicad10.kicad_sch` | (239.7463, 114.9112) to (284.4089, 116.757) |
+| at `(239.42, 114.935)` | `de` | `Datei: rigid_block_move_child_kicad10.kicad_sch` | (239.7463, 114.9112) to (285.7998, 116.757) |
+| empty value | `en` | `File: ` | (122.2463, 114.9112) to (125.9064, 116.3336) |
+| empty value | `de` | `Datei: ` | (122.2463, 114.9112) to (127.2973, 116.3336) |
+| empty value | `ro` | `Fișier: ` | (122.2463, 114.9112) to (127.6603, 116.8779) |
+| empty value | `ta` | `கோப்பு: ` | (122.2463, 114.9112) to (131.1676, 116.3336) |
+| `(show_name yes)` | `en`, `de` | `Sheetfile: rigid_block_move_child_kicad10.kicad_sch` | (122.1859, 114.9112) to (171.8074, 116.757) |
+| `Sheet file`, `(show_name yes)` | `de` | `Sheetfile: rigid_block_move_child_kicad10.kicad_sch` | (122.1859, 114.9112) to (171.8074, 116.757) |
+| value `A` at `(11.8, 114.935)` | `en` / `fi` | `File: A` / `Tiedosto: A` | x_min 12.1263 / 11.9449 |
+| value `A` at `(180, 164.6)` | `en` / `ro` | `File: A` / `Fișier: A` | y_max 165.9986 / 166.5429 |
+
+With value `child.kicad_sch` at `(121.92, 114.935)` for `en`, `de` and `fi`:
+
+| Angle | Justify | `en` ink bounds | `de` ink bounds | `fi` ink bounds |
+| --- | --- | --- | --- | --- |
+| 0° | `right top` | (102.5121, 114.9112) to (121.5936, 116.4546) | (101.1212, 114.9112) to (121.5936, 116.4546) | (97.9161, 114.9112) to (121.5936, 116.4546) |
+| 0° | `top` | (112.3792, 114.9112) to (131.4607, 116.4546) | (111.6838, 114.9112) to (132.1562, 116.4546) | (109.9905, 114.9112) to (133.668, 116.4546) |
+| 90° | `left top` | (121.8962, 95.5271) to (123.4396, 114.6086) | (121.8962, 94.1362) to (123.4396, 114.6086) | (121.8962, 91.1125) to (123.4396, 114.79) |
+
+The project's `default_line_thickness` and `overbar_offset_ratio` apply to the whole
+field, prefix included. Plotted at the default position with `LANGUAGE=<code>` and a
+matching installed `LANG` (without one, KiCad stayed in English):
+
+| Value | Pen, ratio | `LANGUAGE` | Ink bounds |
+| --- | --- | --- | --- |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `ko` | (122.21, 114.827) to (163.638, 116.825) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `en` | (122.27, 114.827) to (167.085, 116.825) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `de` | (122.27, 114.827) to (168.476, 116.825) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `fi` | (122.089, 114.827) to (171.5, 116.825) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `ro` | (122.27, 114.827) to (168.839, 116.946) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `zh_CN` | (122.089, 114.646) to (167.388, 116.825) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 12 mil, 1.23 | `ta` | (122.27, 114.827) to (172.347, 116.825) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `ko` | (122.212, 114.82) to (163.653, 116.831) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `en` | (122.272, 114.82) to (167.1, 116.831) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `de` | (122.272, 114.82) to (168.491, 116.831) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `fi` | (122.091, 114.82) to (171.515, 116.831) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `ro` | (122.272, 114.82) to (168.854, 116.952) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `zh_CN` | (122.091, 114.639) to (167.402, 116.831) |
+| `rigid_block_move_child_kicad10.kicad_sch` | 20 mil, 1.23 | `ta` | (122.272, 114.82) to (172.361, 116.831) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `ko` | (122.186, 113.581) to (137.881, 116.455) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `en` | (122.246, 113.581) to (141.328, 116.455) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `de` | (122.246, 113.581) to (142.719, 116.455) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `fi` | (122.065, 113.581) to (145.742, 116.455) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `ro` | (122.246, 113.581) to (143.082, 116.878) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `zh_CN` | (122.065, 113.581) to (141.63, 116.455) |
+| `~{child}.kicad_sch` | 6 mil, 2.0 | `ta` | (122.246, 113.581) to (146.589, 116.455) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `ko` | (122.21, 114.827) to (138.057, 117.612) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `en` | (122.27, 114.827) to (141.504, 117.612) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `de` | (122.27, 114.827) to (142.895, 117.612) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `fi` | (122.089, 114.827) to (145.919, 117.612) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `ro` | (122.27, 114.827) to (143.258, 117.612) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `zh_CN` | (122.089, 114.646) to (141.807, 117.612) |
+| `~{child}.kicad_sch` | 12 mil, -1.0 | `ta` | (122.27, 114.827) to (146.766, 117.612) |
