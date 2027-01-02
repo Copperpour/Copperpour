@@ -1,7 +1,8 @@
 //! Structured tool-call error taxonomy.
 //!
-//! MCP's `CallToolResult` spec only has `content` + `is_error`, with no top-level
-//! `data` field — so structured errors ride inside the text content as JSON:
+//! MCP's `CallToolResult` has no top-level `data` field, so structured errors
+//! ride inside the text content as JSON, which `CallToolResult::into_response`
+//! also serves as `structuredContent` when it is the only block:
 //!
 //! ```json
 //! {

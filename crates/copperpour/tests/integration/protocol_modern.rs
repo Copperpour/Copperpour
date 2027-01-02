@@ -598,6 +598,35 @@ fn legacy_requests_keep_their_protocol_beside_modern_ones() {
     assert_eq!(server.http_raw("GET", "/mcp", &modern_get, "").0, 405);
 }
 
+/// A result that is one JSON object, a refusal too, is also served as
+/// `structuredContent`. Beside an image it is not: some clients would then
+/// show their model the JSON alone.
+#[test]
+fn both_protocols_serve_a_lone_json_object_as_structured_content() {
+    let mut server = Server::spawn(json!({}));
+    let board = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../copperpour-core/tests/fixtures/placement_overview_kicad10/placement_overview.kicad_pcb"
+    );
+    for (arguments, error_kind, blocks) in [
+        (json!({ "board": board }), "", 1),
+        (json!({ "board": board, "top": 0 }), "invalid_argument", 1),
+        (json!({ "board": board, "image": true }), "", 2),
+    ] {
+        let call = json!({ "name": "get_placement_overview", "arguments": arguments });
+        let legacy = json!({ "name": "call_tool", "arguments": call });
+        let legacy = json!({ "result": server.legacy("tools/call", legacy) });
+        for response in [legacy, server.modern_call(Via::Http, "call_tool", call)] {
+            let result = &response["result"];
+            assert_eq!(kind(&response), error_kind, "{response}");
+            assert_eq!(result["isError"], !error_kind.is_empty(), "{response}");
+            assert_eq!(result["content"].as_array().unwrap().len(), blocks);
+            let expected = (blocks == 1).then(|| body(&response));
+            assert_eq!(result.get("structuredContent"), expected.as_ref());
+        }
+    }
+}
+
 /// Whatever legacy clients load, unload or expand, every modern client gets
 /// the same tools in the same order, and can call exactly those.
 #[test]

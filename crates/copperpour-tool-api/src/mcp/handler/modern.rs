@@ -212,7 +212,9 @@ impl McpHandler {
         let result = self
             .in_progress_scope(&params, self.execute_tool_in(Era::Modern, &params))
             .await;
-        serde_json::to_value(result).map_err(|error| rpc_error(&error.into()))
+        result
+            .into_response()
+            .map_err(|error| rpc_error(&error.into()))
     }
 
     fn modern_meta_tools(&self) -> Vec<McpToolDescription> {

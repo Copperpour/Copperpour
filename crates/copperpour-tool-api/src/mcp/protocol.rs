@@ -3,7 +3,7 @@
 //! Reference: https://spec.modelcontextprotocol.io/specification/
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 // ─── JSON-RPC Error Codes ────────────────────────────────────────────────────
 
@@ -226,6 +226,23 @@ impl CallToolResult {
             is_error: false,
         }
     }
+
+    /// The `result` of `tools/call`. One JSON object and nothing else is also
+    /// served as `structuredContent`, which MCP 2025-06-18 limits to an object.
+    /// It is read from the finished text, so what dispatch adds is in both.
+    /// Beside an image or a second text it is left out: a client that reads
+    /// `structuredContent` instead of `content` would lose that block.
+    pub fn into_response(self) -> serde_json::Result<Value> {
+        let structured = match self.content.as_slice() {
+            [ToolContent::Text { text }] => serde_json::from_str::<Map<String, Value>>(text).ok(),
+            _ => None,
+        };
+        let mut response = serde_json::to_value(self)?;
+        if let Some(structured) = structured {
+            response["structuredContent"] = Value::Object(structured);
+        }
+        Ok(response)
+    }
 }
 
 // ─── MCP Notifications ───────────────────────────────────────────────────────
@@ -260,6 +277,19 @@ mod tests {
                 "isError": true,
             })
         );
+    }
+
+    #[test]
+    fn only_a_json_object_is_served_as_structured_content() {
+        let structured = |result: CallToolResult| {
+            let response = result.into_response().unwrap();
+            response.get("structuredContent").cloned()
+        };
+        let object = serde_json::json!({ "count": 2 });
+        assert_eq!(structured(CallToolResult::json(&object)), Some(object));
+        for other in [CallToolResult::json(&[1, 2]), CallToolResult::error("boom")] {
+            assert_eq!(structured(other), None);
+        }
     }
 
     #[test]
