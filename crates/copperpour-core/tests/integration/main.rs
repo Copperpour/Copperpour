@@ -4,6 +4,7 @@
 //! The end-to-end job runs `conformance_test` by name, and `database_libraries`
 //! sets its process's environment, so each keeps its own target.
 
+mod build_commit;
 mod connector_pin_signals;
 mod fixture_files;
 mod issue_reporting;

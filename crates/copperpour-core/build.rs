@@ -16,7 +16,13 @@ fn main() {
         .filter(|value| is_commit_id(value))
     {
         Some(commit) => (Some(commit), "build_environment"),
-        None => (commit_from_git_files(&repo_root), "git_head"),
+        None => {
+            let (commit, watched) = commit_from_git_files(&repo_root);
+            for path in watched {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+            (commit, "git_head")
+        }
     };
 
     if let Some(commit) = commit {
@@ -27,10 +33,20 @@ fn main() {
 
 /// Read Git's public repository metadata directly so source builds do not
 /// depend on a `git` executable being available to Cargo build scripts.
-fn commit_from_git_files(repo_root: &Path) -> Option<String> {
+///
+/// Also returns the paths whose change can change the commit. All of them exist,
+/// because Cargo reruns the script on every build for a path that is missing (#2208).
+pub fn commit_from_git_files(repo_root: &Path) -> (Option<String>, Vec<PathBuf>) {
+    let mut watched = Vec::new();
+    let commit = find_commit(repo_root, &mut watched);
+    watched.retain(|path| path.exists());
+    (commit, watched)
+}
+
+fn find_commit(repo_root: &Path, watched: &mut Vec<PathBuf>) -> Option<String> {
     let git_dir = resolve_git_dir(repo_root)?;
     let head_path = git_dir.join("HEAD");
-    println!("cargo:rerun-if-changed={}", head_path.display());
+    watched.push(head_path.clone());
     let head = fs::read_to_string(&head_path).ok()?;
     let head = head.trim();
     if is_commit_id(head) {
@@ -41,7 +57,7 @@ fn commit_from_git_files(repo_root: &Path) -> Option<String> {
     let common_dir = resolve_common_dir(&git_dir);
     for root in [&git_dir, &common_dir] {
         let reference_path = root.join(reference);
-        println!("cargo:rerun-if-changed={}", reference_path.display());
+        watched.push(reference_path.clone());
         if let Ok(value) = fs::read_to_string(&reference_path) {
             let value = value.trim();
             if is_commit_id(value) {
@@ -50,8 +66,14 @@ fn commit_from_git_files(repo_root: &Path) -> Option<String> {
         }
     }
 
+    // The next commit writes the ref as a loose file and leaves `packed-refs` alone.
+    // Creating that file changes the nearest directory above it that exists now.
+    let reference_path = common_dir.join(reference);
+    let existing_parent = reference_path.ancestors().skip(1).find(|dir| dir.exists());
+    watched.extend(existing_parent.map(Path::to_path_buf));
+
     let packed_refs = common_dir.join("packed-refs");
-    println!("cargo:rerun-if-changed={}", packed_refs.display());
+    watched.push(packed_refs.clone());
     let packed = fs::read_to_string(packed_refs).ok()?;
     packed.lines().find_map(|line| {
         let (commit, name) = line.split_once(' ')?;
