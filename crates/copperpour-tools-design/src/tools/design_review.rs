@@ -2590,6 +2590,36 @@ mod review_completion_tests {
         assert_eq!(result["missing_mpn"], 1, "{result}");
     }
 
+    /// Blank fields as KiCad saves them: only U1 has neither part number, while U2
+    /// has an `LCSC` and U3 an `MPN` beside a blank one.
+    /// `tests/fixtures/blank_part_numbers_kicad10.README.md` says how it was made.
+    #[tokio::test]
+    async fn kicad_saved_blank_part_numbers_count_as_missing_only_without_the_other() {
+        let tmp = TempDir::new().unwrap();
+        let sch = tmp.path().join("blank_part_numbers.kicad_sch");
+        std::fs::write(
+            &sch,
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/blank_part_numbers_kicad10.kicad_sch"
+            ),
+        )
+        .unwrap();
+
+        let result = tool_json(
+            handle_check_bom_health(
+                &json!({"schematic": sch.display().to_string()}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(result["total_components"], 3, "{result}");
+        assert_eq!(result["missing_mpn"], 1, "{result}");
+        let findings = result["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{result}");
+        assert_eq!(findings[0]["component"], "U1", "{result}");
+    }
+
     #[tokio::test]
     async fn invalid_schematic_scope_is_a_structured_argument_error() {
         let result = handle_check_bom_health(
