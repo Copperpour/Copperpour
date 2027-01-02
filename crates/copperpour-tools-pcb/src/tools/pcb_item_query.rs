@@ -630,13 +630,15 @@ fn stroke_of(shape: &GraphicShape, hatch: bool) -> (i64, bool) {
     (width, filled || hatch)
 }
 
-/// Whether KiCad's message has a shape whose geometry the vendored protocol
-/// does not know, as an ellipse of KiCad 11.
+/// Whether KiCad's message has a shape whose geometry Copperpour cannot test
+/// directly, such as a KiCad 11 ellipse or elliptical arc.
 fn has_unread_geometry(graphic: &BoardGraphicShape) -> bool {
-    graphic
-        .shape
-        .as_ref()
-        .is_some_and(|shape| shape.geometry.is_none())
+    graphic.shape.as_ref().is_some_and(|shape| {
+        matches!(
+            shape.geometry,
+            Some(Geometry::Ellipse(_) | Geometry::EllipseArc(_)) | None
+        )
+    })
 }
 
 /// A graphic's own shape, widened by half its stroke, against the region: a
@@ -704,6 +706,9 @@ fn against_graphic(
                 "KiCad gave graphic '{id}' no geometry"
             );
             region.against_rings(&rings, half, filled)
+        }
+        Geometry::Ellipse(_) | Geometry::EllipseArc(_) => {
+            anyhow::bail!("graphic '{id}': ellipse geometry must be tested against KiCad's box")
         }
     })
 }
@@ -1482,8 +1487,10 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
                     .ok_or_else(|| anyhow::anyhow!("KiCad gave no box for graphic '{id}'"))
             };
             let relation = match &shape.geometry {
+                Some(Geometry::Ellipse(_) | Geometry::EllipseArc(_)) | None => {
+                    query.region.against_box(kicad_box()?)
+                }
                 Some(geometry) => against_graphic(&query.region, id, shape, geometry, hatch)?,
-                None => query.region.against_box(kicad_box()?),
             };
             if let Value::Object(points) = graphic_row(graphic) {
                 row.extend(points);

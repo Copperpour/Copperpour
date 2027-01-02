@@ -686,7 +686,25 @@ impl KiCadIpcClient {
             }
             Ok(Ok(value)) => {
                 if let Err(commit_error) = finish(CmaCommit, description) {
-                    if commit_error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+                    let unknown_publish_status = ApiStatusError::from_error(&commit_error)
+                        .is_some_and(|status| {
+                            !is_explicit_refusal(&status.code_name) && !status.is_unready()
+                        });
+                    if commit_error.downcast_ref::<IpcOutcomeUnknown>().is_some()
+                        || unknown_publish_status
+                    {
+                        let commit_error =
+                            if commit_error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+                                commit_error
+                            } else {
+                                commit_error.context(IpcOutcomeUnknown {
+                                    command: "EndCommit".into(),
+                                    reason: format!(
+                                        "commit {commit_id}: publish failed with uncertain KiCad \
+                                     status; no blind rollback attempted"
+                                    ),
+                                })
+                            };
                         return Err(commit_error).context(format!(
                             "publish outcome unknown for commit {commit_id}; no blind rollback attempted"
                         ));
@@ -1175,6 +1193,7 @@ mod concurrency_tests {
         Busy,
         LateBusy,
         Refused,
+        InternalError,
         WrongType,
         MissingStatus,
     }
@@ -1307,13 +1326,19 @@ mod concurrency_tests {
                             .faults
                             .pop_front_if(|(cmd, _)| *cmd == name)
                             .map(|(_, f)| f);
-                        if let Some(Fault::Busy | Fault::LateBusy | Fault::Refused) = fault {
-                            let (event, code) =
-                                if matches!(fault, Some(Fault::Busy | Fault::LateBusy)) {
+                        if let Some(
+                            Fault::Busy | Fault::LateBusy | Fault::Refused | Fault::InternalError,
+                        ) = fault
+                        {
+                            let (event, code) = match fault {
+                                Some(Fault::Busy | Fault::LateBusy) => {
                                     ("busy", kiapi::common::ApiStatusCode::AsBusy)
-                                } else {
-                                    ("refused", kiapi::common::ApiStatusCode::AsBadRequest)
-                                };
+                                }
+                                Some(Fault::InternalError) => {
+                                    ("internal", kiapi::common::ApiStatusCode::AsInternalError)
+                                }
+                                _ => ("refused", kiapi::common::ApiStatusCode::AsBadRequest),
+                            };
                             guard.events.push(format!("{event}:{name}"));
                             resp.status.as_mut().unwrap().status = code as i32;
                             drop(guard);
@@ -1769,6 +1794,32 @@ mod concurrency_tests {
                 "begin refused"
             ]
         );
+    }
+
+    #[test]
+    fn internal_error_publish_is_unknown_and_attempts_no_rollback() {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [("EndCommit", Fault::InternalError)].into();
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        let error = client
+            .run_commit("publish-internal", |c| {
+                c.update_items_in(dummy_doc(), vec![track_any("a")])
+            })
+            .unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        assert!(
+            ApiStatusError::from_error(&error).is_some_and(|s| s.code_name == "AS_INTERNAL_ERROR"),
+            "{error:#}"
+        );
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            ["begin:c1", "update:a", "internal:EndCommit"]
+        );
+        let blocked = client
+            .update_items_in(dummy_doc(), vec![track_any("blocked")])
+            .unwrap_err();
+        assert!(blocked.is::<IpcOutcomeUnknown>(), "{blocked:#}");
     }
 
     #[test]

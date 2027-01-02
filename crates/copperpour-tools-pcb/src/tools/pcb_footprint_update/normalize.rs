@@ -508,7 +508,10 @@ fn reload_graphic_points(geometry: &mut Geometry, origin: Vector2, angle: Angle)
         Geometry::Arc(arc) => reload_points(&mut [&mut arc.start, &mut arc.mid, &mut arc.end]),
         Geometry::Polygon(polyset) => reload_polyset(polyset, origin, angle),
         // The builder represents off-axis rectangles as polygons.
-        Geometry::Rectangle(_) | Geometry::Bezier(_) => {}
+        Geometry::Rectangle(_)
+        | Geometry::Bezier(_)
+        | Geometry::Ellipse(_)
+        | Geometry::EllipseArc(_) => {}
     }
 }
 

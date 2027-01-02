@@ -218,7 +218,7 @@ async fn live_footprint_edits_keep_kicad_11_data_or_are_refused_untouched() {
         assert_eq!(body["error"]["kind"], "plan_blocked", "{tool}: {body}");
         let message = body["message"].as_str().unwrap();
         assert!(
-            message.contains("footprint 'R2'") && message.contains("newer KiCad"),
+            message.contains("footprint 'R2'") && message.contains("ellipse graphic"),
             "{tool}: {message}"
         );
         assert_eq!(store.lock().unwrap().items, held, "{tool}");
@@ -397,7 +397,7 @@ async fn live_post_machined_vias_and_pads_query_and_move() {
         vec!["GND"],
         store.clone(),
         |_| {},
-        |command, store| {
+        move |command, store| {
             use copperpour_ipc::builders::pack_any;
             use kiapi::common::commands;
             let url = command.type_url.as_str();
@@ -474,13 +474,7 @@ async fn live_post_machined_vias_and_pads_query_and_move() {
                 let polygons = req
                     .pads
                     .iter()
-                    .enumerate()
-                    .map(|(i, _)| {
-                        square_at(copperpour_ipc::builders::vec2(
-                            95.0,
-                            100.0 + i as f64 * 2.54,
-                        ))
-                    })
+                    .map(|id| square_at(pad_position(store, id)))
                     .collect();
                 return Some(pack_any(
                     &kiapi::board::commands::PadShapeAsPolygonResponse {
@@ -591,4 +585,394 @@ async fn live_post_machined_vias_and_pads_query_and_move() {
         sorted_wire_fields(&after_pad_pm),
         sorted_wire_fields(&raw_pad_pm)
     );
+}
+
+fn rewrite_submessage_bytes(
+    bytes: &[u8],
+    match_field: impl Fn(u32) -> bool,
+    mut rewrite: impl FnMut(u32, &[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    use prost::encoding::{WireType, decode_key, decode_varint};
+    let mut rest = bytes;
+    let mut out = Vec::new();
+    let mut changed = false;
+    while !rest.is_empty() {
+        let start = rest;
+        let (number, wire) = decode_key(&mut rest).ok()?;
+        let len = match wire {
+            WireType::Varint => {
+                decode_varint(&mut rest).ok()?;
+                0
+            }
+            WireType::SixtyFourBit => 8,
+            WireType::ThirtyTwoBit => 4,
+            WireType::LengthDelimited => usize::try_from(decode_varint(&mut rest).ok()?).ok()?,
+            WireType::StartGroup | WireType::EndGroup => return None,
+        };
+        let content = rest.get(..len)?;
+        rest = &rest[len..];
+        let raw = &start[..start.len() - rest.len()];
+        if wire == WireType::LengthDelimited
+            && match_field(number)
+            && let Some(updated) = rewrite(number, content)
+        {
+            changed = true;
+            prost::encoding::bytes::encode(number, &updated, &mut out);
+        } else {
+            out.extend(raw);
+        }
+    }
+    changed.then_some(out)
+}
+
+fn kicad10_post_machining_props(bytes: &[u8]) -> Vec<u8> {
+    use prost::encoding::{WireType, decode_key, decode_varint};
+    let mut rest = bytes;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let start = rest;
+        let (number, wire) = decode_key(&mut rest).unwrap();
+        let len = match wire {
+            WireType::Varint => {
+                decode_varint(&mut rest).unwrap();
+                0
+            }
+            WireType::SixtyFourBit => 8,
+            WireType::ThirtyTwoBit => 4,
+            WireType::LengthDelimited => {
+                usize::try_from(decode_varint(&mut rest).unwrap()).unwrap()
+            }
+            WireType::StartGroup | WireType::EndGroup => panic!("unexpected group"),
+        };
+        let content = &rest[..len];
+        rest = &rest[len..];
+        match number {
+            2 | 3 => {
+                let d = kiapi::common::types::Distance::decode(content).unwrap();
+                prost::encoding::int32::encode(
+                    number,
+                    &i32::try_from(d.value_nm).unwrap(),
+                    &mut out,
+                );
+            }
+            4 => {
+                let a = kiapi::common::types::Angle::decode(content).unwrap();
+                prost::encoding::int32::encode(
+                    4,
+                    &((a.value_degrees * 10.0).round() as i32),
+                    &mut out,
+                );
+            }
+            _ => out.extend(&start[..start.len() - rest.len()]),
+        }
+    }
+    out
+}
+
+fn as_kicad10_post_machined_item(item: &prost_types::Any) -> prost_types::Any {
+    let updated = match copperpour_ipc::builders::any_type_name(item) {
+        "kiapi.board.types.Via" => rewrite_submessage_bytes(
+            &item.value,
+            |n| n == 3,
+            |_, stack| {
+                rewrite_submessage_bytes(
+                    stack,
+                    |n| matches!(n, 12 | 13),
+                    |_, pm| Some(kicad10_post_machining_props(pm)),
+                )
+            },
+        ),
+        "kiapi.board.types.Pad" => rewrite_submessage_bytes(
+            &item.value,
+            |n| n == 6,
+            |_, stack| {
+                rewrite_submessage_bytes(
+                    stack,
+                    |n| matches!(n, 12 | 13),
+                    |_, pm| Some(kicad10_post_machining_props(pm)),
+                )
+            },
+        ),
+        "kiapi.board.types.FootprintInstance" => rewrite_submessage_bytes(
+            &item.value,
+            |n| n == 6,
+            |_, def| {
+                rewrite_submessage_bytes(
+                    def,
+                    |n| n == 11,
+                    |_, child_bytes| {
+                        let mut child = prost_types::Any::decode(child_bytes).ok()?;
+                        if !copperpour_ipc::builders::any_is(&child, "kiapi.board.types.Pad") {
+                            return None;
+                        }
+                        let rewritten = as_kicad10_post_machined_item(&child);
+                        (rewritten.value != child.value).then(|| {
+                            child.value = rewritten.value;
+                            child.encode_to_vec()
+                        })
+                    },
+                )
+            },
+        ),
+        _ => None,
+    };
+    prost_types::Any {
+        type_url: item.type_url.clone(),
+        value: updated.unwrap_or_else(|| item.value.clone()),
+    }
+}
+
+fn raw_pad_position(
+    store: &ItemStore,
+    id: &kiapi::common::types::Kiid,
+) -> kiapi::common::types::Vector2 {
+    use copperpour_ipc::builders::any_is;
+    use kiapi::board::types::FootprintInstance;
+    store
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.FootprintInstance"))
+        .flat_map(|item| {
+            let footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+            footprint.definition.unwrap().items
+        })
+        .filter(|child| any_is(child, "kiapi.board.types.Pad"))
+        .find(|child| raw_kiid(&child.value).as_deref() == Some(id.value.as_str()))
+        .and_then(|child| raw_submessage(&child.value, 7))
+        .map(|pos| kiapi::common::types::Vector2::decode(pos.as_slice()).unwrap())
+        .unwrap()
+}
+
+/// #67: served `query_pcb_items`, `query_vias`, `move_via`, and
+/// `move_component` on a KiCad 10 board whose `PostMachiningProperties` use
+/// `int32` varints, plus a served refusal for a future unknown field.
+#[tokio::test]
+async fn live_kicad10_post_machined_vias_and_pads_query_and_move() {
+    const FRONT_VIA: &str = "89bafc26-f4d9-4223-9ba3-6734d6283372";
+    const BACK_VIA: &str = "76b04139-95d9-4192-b078-9165256a87f0";
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb)").unwrap();
+    let initial: Vec<_> = captured(include_bytes!(
+        "../../../copperpour-ipc/tests/fixtures/post_machined_via_kicad11.ipc.bin"
+    ))
+    .iter()
+    .map(as_kicad10_post_machined_item)
+    .collect();
+    let raw_front_pm = initial
+        .iter()
+        .find(|i| raw_kiid(i.value.as_slice()).as_deref() == Some(FRONT_VIA))
+        .and_then(|i| raw_post_machining(&i.value, 3, 12))
+        .expect("KiCad 10 front post-machining");
+    let raw_back_pm = initial
+        .iter()
+        .find(|i| raw_kiid(i.value.as_slice()).as_deref() == Some(BACK_VIA))
+        .and_then(|i| raw_post_machining(&i.value, 3, 13))
+        .expect("KiCad 10 back post-machining");
+
+    let store = Arc::new(Mutex::new(ItemStore {
+        items: initial,
+        ..Default::default()
+    }));
+    let kicad = spawn_kicad_holding_items(
+        &board,
+        vec!["GND"],
+        store.clone(),
+        |_| {},
+        move |command, store| {
+            use copperpour_ipc::builders::pack_any;
+            use kiapi::common::commands;
+            let url = command.type_url.as_str();
+            if url.ends_with("GetItemsById") {
+                let req = commands::GetItemsById::decode(command.value.as_slice()).unwrap();
+                let ids: Vec<String> = req.items.into_iter().map(|id| id.value).collect();
+                let items = store
+                    .items
+                    .iter()
+                    .filter(|item| raw_kiid(&item.value).is_some_and(|id| ids.contains(&id)))
+                    .cloned()
+                    .collect();
+                return Some(pack_any(
+                    &commands::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items,
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                ));
+            }
+            if url.ends_with("UpdateItems") {
+                let req = commands::UpdateItems::decode(command.value.as_slice()).unwrap();
+                let mut results = Vec::new();
+                for item in req.items {
+                    if let Some(id) = raw_kiid(&item.value)
+                        && let Some(pos) = store
+                            .items
+                            .iter()
+                            .position(|held| raw_kiid(&held.value).as_deref() == Some(&id))
+                    {
+                        store.items[pos] = item;
+                    }
+                    results.push(commands::ItemUpdateResult {
+                        status: Some(commands::ItemStatus {
+                            code: commands::ItemStatusCode::IscOk as i32,
+                            error_message: String::new(),
+                        }),
+                        item: None,
+                    });
+                }
+                store.updates += 1;
+                return Some(pack_any(
+                    &commands::UpdateItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        updated_items: results,
+                    },
+                    "kiapi.common.commands.UpdateItemsResponse",
+                ));
+            }
+            if url.ends_with("GetBoundingBox") {
+                let req = commands::GetBoundingBox::decode(command.value.as_slice()).unwrap();
+                let boxes = req
+                    .items
+                    .iter()
+                    .map(|_| kiapi::common::types::Box2 {
+                        position: Some(copperpour_ipc::builders::vec2(94.0, 99.0)),
+                        size: Some(copperpour_ipc::builders::vec2(2.0, 5.0)),
+                    })
+                    .collect();
+                return Some(pack_any(
+                    &commands::GetBoundingBoxResponse {
+                        items: req.items,
+                        boxes,
+                    },
+                    "kiapi.common.commands.GetBoundingBoxResponse",
+                ));
+            }
+            if url.ends_with("GetPadShapeAsPolygon") {
+                let req =
+                    kiapi::board::commands::GetPadShapeAsPolygon::decode(command.value.as_slice())
+                        .unwrap();
+                let polygons = req
+                    .pads
+                    .iter()
+                    .map(|id| square_at(raw_pad_position(store, id)))
+                    .collect();
+                return Some(pack_any(
+                    &kiapi::board::commands::PadShapeAsPolygonResponse {
+                        pads: req.pads,
+                        polygons,
+                    },
+                    "kiapi.board.commands.PadShapeAsPolygonResponse",
+                ));
+            }
+            if url.ends_with("GetBoardEnabledLayers")
+                || url.ends_with("CheckPadstackPresenceOnLayers")
+            {
+                return answer_copper_check(command, store);
+            }
+            None
+        },
+    );
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: kicad.address().to_string(),
+        auto_load_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let result = served_call(
+        &handler,
+        "query_pcb_items",
+        json!({
+            "board": board,
+            "region": {"x_min": 80.0, "y_min": 80.0, "x_max": 130.0, "y_max": 120.0}
+        }),
+    )
+    .await;
+    assert!(!result.is_error, "query_pcb_items: {result:?}");
+    let body = result_json(&result);
+    assert_eq!(body["vias"].as_array().unwrap().len(), 3, "{body}");
+
+    for (uuid, x, y, expected_field, expected_bytes) in [
+        (FRONT_VIA, 105.5, 101.0, 12u32, raw_front_pm),
+        (BACK_VIA, 110.5, 101.0, 13u32, raw_back_pm),
+    ] {
+        let result = served_call(
+            &handler,
+            "move_via",
+            json!({"board": board, "uuid": uuid, "x": x, "y": y}),
+        )
+        .await;
+        assert!(!result.is_error, "move_via {uuid}: {result:?}");
+        let held = store.lock().unwrap();
+        let via = held
+            .items
+            .iter()
+            .find(|i| raw_kiid(&i.value).as_deref() == Some(uuid))
+            .unwrap();
+        assert_eq!(
+            sorted_wire_fields(&raw_post_machining(&via.value, 3, expected_field).unwrap()),
+            sorted_wire_fields(&expected_bytes)
+        );
+    }
+
+    let pad_front_pm = || {
+        let held = store.lock().unwrap();
+        let j1 = held
+            .items
+            .iter()
+            .find(|i| copperpour_ipc::builders::any_is(i, "kiapi.board.types.FootprintInstance"))
+            .unwrap();
+        let fp = kiapi::board::types::FootprintInstance::decode(j1.value.as_slice()).unwrap();
+        fp.definition
+            .unwrap()
+            .items
+            .iter()
+            .filter(|c| copperpour_ipc::builders::any_is(c, "kiapi.board.types.Pad"))
+            .find_map(|c| raw_post_machining(&c.value, 6, 12))
+            .expect("J1 pad 1 KiCad 10 post-machining")
+    };
+    let raw_pad_pm = pad_front_pm();
+    let result = served_call(
+        &handler,
+        "move_component",
+        json!({"board": board, "reference": "J1", "x": 96.0, "y": 102.0}),
+    )
+    .await;
+    assert!(!result.is_error, "move_component J1: {result:?}");
+    assert_eq!(
+        sorted_wire_fields(&pad_front_pm()),
+        sorted_wire_fields(&raw_pad_pm)
+    );
+
+    // Inject a synthetic future unknown field on J1 and verify refusal.
+    {
+        let mut held = store.lock().unwrap();
+        let j1 = held
+            .items
+            .iter_mut()
+            .find(|i| copperpour_ipc::builders::any_is(i, "kiapi.board.types.FootprintInstance"))
+            .unwrap();
+        prost::encoding::encode_key(1000, prost::encoding::WireType::Varint, &mut j1.value);
+        prost::encoding::encode_varint(1, &mut j1.value);
+    }
+    let snapshot = store.lock().unwrap().items.clone();
+    let result = served_call(
+        &handler,
+        "move_component",
+        json!({"board": board, "reference": "J1", "x": 98.0, "y": 102.0}),
+    )
+    .await;
+    assert!(result.is_error, "future field must refuse: {result:?}");
+    let body = result_json(&result);
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("footprint 'J1'") && message.contains("field 1000"),
+        "{message}"
+    );
+    assert_eq!(store.lock().unwrap().items, snapshot);
 }

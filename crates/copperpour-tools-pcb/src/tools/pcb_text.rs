@@ -1652,6 +1652,7 @@ mod tests {
                 name: name.to_string(),
                 text: Some(held_text(&format!("{kiid}-{suffix}"), text, layer, false)),
                 visible: true,
+                custom_properties: vec![],
             })
         };
         kiapi::board::types::FootprintInstance {

@@ -3495,7 +3495,6 @@ fn schematic_selection_decodes_every_kicad_11_item_with_a_kiid() {
     };
     // Each item's KIID is its expected object type.
     let cases = [
-        case!(Line, "schematic_line"),
         case!(SchematicLine, "schematic_line"),
         case!(SchematicSymbolInstance, "schematic_symbol"),
         case!(SchematicPin, "schematic_pin"),
@@ -4514,7 +4513,7 @@ fn kicad_text(
                 angle: Some(common::Angle {
                     value_degrees: 90.0,
                 }),
-                line_spacing: 1.0,
+                line_spacing: Some(1.0),
                 stroke_width: Some(common::Distance { value_nm: 150_000 }),
                 italic: false,
                 bold: true,
@@ -4527,6 +4526,7 @@ fn kicad_text(
                     x_nm: size_nm.0,
                     y_nm: size_nm.1,
                 }),
+                color: None,
             }),
             text: text.to_string(),
             hyperlink: String::new(),
@@ -4535,6 +4535,7 @@ fn kicad_text(
         knockout: false,
         locked: common::LockedState::LsUnlocked as i32,
         parent: None,
+        custom_properties: vec![],
     }
 }
 
@@ -4549,6 +4550,7 @@ fn kicad_field(
         name: name.to_string(),
         text: Some(text),
         visible,
+        custom_properties: vec![],
     }
 }
 

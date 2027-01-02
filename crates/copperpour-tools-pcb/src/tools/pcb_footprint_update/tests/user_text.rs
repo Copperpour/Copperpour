@@ -116,7 +116,7 @@ fn user_text_effects_build_as_kicad_reads_them_and_converge() {
             let size = attributes.size.unwrap();
             assert_eq!((size.x_nm, size.y_nm), (600_000, 800_000), "width, height");
             assert!(attributes.bold && attributes.italic);
-            assert_eq!(attributes.line_spacing, 1.5);
+            assert_eq!(attributes.line_spacing, Some(1.5));
             assert_eq!(
                 attributes.horizontal_alignment,
                 HorizontalAlignment::HaLeft as i32
@@ -291,7 +291,9 @@ fn a_lost_user_text_effect_plans_graphics() {
     let losses: [(&str, Lose); 6] = [
         ("bold", |attributes| attributes.bold = false),
         ("italic", |attributes| attributes.italic = false),
-        ("line spacing", |attributes| attributes.line_spacing = 1.0),
+        ("line spacing", |attributes| {
+            attributes.line_spacing = Some(1.0)
+        }),
         ("mirror", |attributes| attributes.mirrored = false),
         ("justification", |attributes| {
             attributes.horizontal_alignment =

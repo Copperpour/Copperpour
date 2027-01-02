@@ -1890,7 +1890,7 @@ fn shape_record(graphic: &BoardGraphicShape) -> Value {
             ("S_POLYGON", line_points(set.polygons[0].outline.as_ref()))
         }
         Some(Geometry::Bezier(b)) => ("S_CURVE", vec![b.start, b.control1, b.control2, b.end]),
-        None => ("none", Vec::new()),
+        Some(Geometry::Ellipse(_) | Geometry::EllipseArc(_)) | None => ("none", Vec::new()),
     };
     let points: Vec<_> = points.into_iter().map(nm_pair).collect();
     json!({"shape": shape, "points": points})
@@ -3649,8 +3649,7 @@ async fn an_ellipse_of_kicad_11_refuses_and_nothing_moves() {
         state.items.push(held.into_iter().find(is_it).unwrap());
         let scene = Scene::new(state).await;
         let refusal = format!(
-            "graphic '{id}': Copperpour cannot read its geometry, as with an ellipse of KiCad \
-             11; move it in KiCad"
+            "graphic '{id}': Copperpour cannot move or rotate an ellipse graphic; move it in KiCad"
         );
         for motion in [
             json!({"offset": {"x": 1, "y": 0}}),
@@ -3666,6 +3665,37 @@ async fn an_ellipse_of_kicad_11_refuses_and_nothing_moves() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_graphic_without_geometry_refuses_and_nothing_moves() {
+    let capture = &include_bytes!(
+        "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/ellipse.items.ipc.bin"
+    )[..];
+    let id = "7343a7d7-143f-5e57-b23e-7741918bd7d9";
+    let held = commands::GetItemsResponse::decode(capture).unwrap().items;
+    let raw = held
+        .into_iter()
+        .find(|item| item_kiid(item).as_deref() == Some(id))
+        .unwrap();
+    let mut graphic =
+        copperpour_ipc::proto::kiapi::board::types::BoardGraphicShape::decode(raw.value.as_slice())
+            .unwrap();
+    graphic.shape.as_mut().unwrap().geometry = None;
+    let mut state = State::of(&KINDS);
+    state.items.push(copperpour_ipc::builders::pack_any(
+        &graphic,
+        "kiapi.board.types.BoardGraphicShape",
+    ));
+    let scene = Scene::new(state).await;
+    scene
+        .assert_blocked(
+            json!({"uuids": [id], "offset": {"x": 1, "y": 0}}),
+            &[format!(
+                "graphic '{id}': Copperpour cannot read its geometry; move it in KiCad"
+            )],
+        )
+        .await;
 }
 
 #[tokio::test]

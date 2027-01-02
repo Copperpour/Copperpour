@@ -320,11 +320,6 @@ fn decode_selected_object(
                 .as_ref()
                 .and_then(|text_box| text_box.id.clone())
         ),
-        "kiapi.schematic.types.Line" => selected!(
-            kiapi::schematic::types::Line,
-            "schematic_line",
-            |value: &kiapi::schematic::types::Line| value.id.clone()
-        ),
         "kiapi.schematic.types.LocalLabel" => selected!(
             kiapi::schematic::types::LocalLabel,
             "schematic_label",

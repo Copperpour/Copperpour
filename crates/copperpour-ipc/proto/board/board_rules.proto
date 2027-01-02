@@ -18,16 +18,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// KiCad 11.0.0-rc1's board/board_rules.proto, verbatim, importing
-// common/types/markers.proto for RuleSeverity, MarkerType and MinOptMax.
-// See proto-manifest.toml.
-
 syntax = "proto3";
 
 package kiapi.board;
 
 import "common/types/base_types.proto";
-import "common/types/markers.proto";
 import "board/board_types.proto";
 
 message MinimumConstraints

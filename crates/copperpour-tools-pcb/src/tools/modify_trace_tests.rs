@@ -81,6 +81,7 @@ fn original_track() -> Track {
         net: Some(net("GND", 1)),
         parent: None,
         solder_mask: None,
+        custom_properties: vec![],
     }
 }
 

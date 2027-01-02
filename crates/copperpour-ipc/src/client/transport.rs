@@ -605,7 +605,7 @@ impl KiCadIpcClient {
         self.remember_read_items(response.message.as_ref());
         let mut message = response.message;
         if let Some(reply) = message.as_mut() {
-            unread_fields::strip_kicad11_post_machining_in_reply(reply);
+            unread_fields::strip_kicad10_post_machining_in_reply(reply);
         }
         Ok(message)
     }

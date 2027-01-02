@@ -232,6 +232,8 @@ pub(super) fn partition_edge_cuts_shapes(
             Some(Geometry::Circle(_)) => other_kinds.push("circle"),
             Some(Geometry::Polygon(_)) => other_kinds.push("polygon"),
             Some(Geometry::Bezier(_)) => other_kinds.push("bezier"),
+            Some(Geometry::Ellipse(_)) => other_kinds.push("ellipse"),
+            Some(Geometry::EllipseArc(_)) => other_kinds.push("ellipse arc"),
             None => other_kinds.push("unknown shape"),
         }
     }

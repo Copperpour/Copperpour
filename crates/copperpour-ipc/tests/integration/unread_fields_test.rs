@@ -171,7 +171,7 @@ fn holds(item: &prost_types::Any, text: &str) -> bool {
 }
 
 #[test]
-fn every_item_type_goes_back_with_the_fields_decoding_drops() {
+fn every_item_type_decodes_and_round_trips_natively_under_kicad_11() {
     let held = captured();
     let (mock, sent) = kicad_holding(held.clone());
     let client = KiCadIpcClient::new(&mock.url);
@@ -182,10 +182,10 @@ fn every_item_type_goes_back_with_the_fields_decoding_drops() {
     for item in &held {
         let update = unchanged(item);
         let name = builders::any_type_name(item);
-        // Otherwise the case shows nothing.
-        assert!(
-            update.value.len() < item.value.len(),
-            "{name} loses nothing"
+        assert_eq!(
+            sorted(&update),
+            sorted(item),
+            "{name} should decode natively under 11.0.0-rc1"
         );
 
         client
@@ -220,54 +220,73 @@ fn a_footprint_with_an_ellipse_is_not_moved() {
 
     let refusal = PreflightRefusal::from_error(&error).expect("a refusal");
     assert!(
-        refusal.reason.contains("footprint 'R2'")
-            && refusal
-                .reason
-                .contains("field 1.10 of kiapi.board.types.BoardGraphicShape"),
+        refusal.reason.contains("footprint 'R2'") && refusal.reason.contains("ellipse graphic"),
         "{refusal}"
     );
     assert!(sent.lock().unwrap().is_empty());
+}
+
+/// Append a synthetic future-KiCad unknown field (field 1000, varint 1).
+fn with_future_field(item: &prost_types::Any) -> prost_types::Any {
+    let mut out = item.clone();
+    prost::encoding::encode_key(1000, prost::encoding::WireType::Varint, &mut out.value);
+    prost::encoding::encode_varint(1, &mut out.value);
+    out
 }
 
 /// Library updates and graphic edits send a footprint without a child it had.
 #[test]
 fn an_update_that_drops_a_child_with_unread_data_is_refused() {
     let held = captured();
-    let (mock, sent) = kicad_holding(held.clone());
+    let r1 = footprint(&held, "R1");
+    let r1_with_future_child = edited::<board::FootprintInstance>(&r1, |fp| {
+        for item in &mut fp.definition.as_mut().unwrap().items {
+            if builders::any_is(item, "kiapi.board.types.BoardGraphicShape") {
+                *item = with_future_field(item);
+            }
+        }
+    });
+    let (mock, sent) = kicad_holding(vec![r1_with_future_child.clone()]);
     let client = KiCadIpcClient::new(&mock.url);
     client
         .get_items_of_types_in(doc_for(BOARD), &TYPES)
         .unwrap();
-    let without = |reference: &str, child: &str| {
-        edited::<board::FootprintInstance>(&footprint(&held, reference), |fp| {
+    let without = |base: &prost_types::Any, child: &str| {
+        edited::<board::FootprintInstance>(base, |fp| {
             let items = &mut fp.definition.as_mut().unwrap().items;
             let all = items.len();
             items.retain(|item| !builders::any_is(item, child));
-            assert!(items.len() < all, "{reference} has no {child}");
+            assert!(items.len() < all, "missing {child}");
         })
     };
 
-    for reference in ["R1", "R2"] {
-        let update = without(reference, "kiapi.board.types.BoardGraphicShape");
-        let error = client
-            .update_items_in(doc_for(BOARD), vec![update])
-            .unwrap_err();
-        assert!(PreflightRefusal::from_error(&error).is_some(), "{error:#}");
-        assert!(sent.lock().unwrap().is_empty());
-    }
+    let update = without(&r1_with_future_child, "kiapi.board.types.BoardGraphicShape");
+    let error = client
+        .update_items_in(doc_for(BOARD), vec![update])
+        .unwrap_err();
+    let refusal = PreflightRefusal::from_error(&error).expect("preflight refusal");
+    assert!(
+        refusal.reason.contains("field 1000"),
+        "expected field 1000 refusal: {refusal}"
+    );
+    assert!(sent.lock().unwrap().is_empty());
 
     // The footprint's text holds nothing unread, so removing it is an edit
     // like any other.
     client
         .update_items_in(
             doc_for(BOARD),
-            vec![without("R1", "kiapi.board.types.BoardText")],
+            vec![without(
+                &r1_with_future_child,
+                "kiapi.board.types.BoardText",
+            )],
         )
         .unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
-/// KiCad 11 sends a border stroke for every text box, so one does not make
-/// the text box hold anything unread.
+/// KiCad 11 sends a border stroke for every text box; now that `border_stroke`
+/// is native in the vendored schema, removing such a text box succeeds.
 #[test]
 fn a_footprint_text_box_with_only_its_border_stroke_can_be_removed() {
     let held = captured();
@@ -275,9 +294,9 @@ fn a_footprint_text_box_with_only_its_border_stroke_can_be_removed() {
         .iter()
         .find(|item| builders::any_is(item, "kiapi.board.types.BoardTextBox"))
         .unwrap();
-    let mut text_box = unchanged(text_box);
-    // `border_stroke` is field 8; KiCad's own value is not needed here.
-    text_box.value.extend([8 << 3 | 2, 0]);
+    let text_box = edited::<board::BoardTextBox>(text_box, |tb| {
+        tb.border_stroke = Some(kiapi::common::types::StrokeAttributes::default());
+    });
     let without = footprint(&held, "R1");
     let with = edited::<board::FootprintInstance>(&without, |fp| {
         fp.definition.as_mut().unwrap().items.push(text_box.clone());
@@ -296,52 +315,73 @@ fn a_footprint_text_box_with_only_its_border_stroke_can_be_removed() {
 }
 
 /// Undoing a move sends a footprint's pads and graphics as they were first
-/// read, with the fields decoding a footprint leaves alone.
+/// read, with any unread fields decoding a footprint leaves alone.
 #[test]
 fn an_item_that_still_holds_its_unread_fields_does_not_get_them_twice() {
-    let first_read = footprint(&captured(), "R1");
-    let (mock, sent) = kicad_holding(captured());
-    KiCadIpcClient::new(&mock.url)
-        .move_footprint("R1", 50.0, 50.0)
-        .unwrap();
-    let moved = sent.lock().unwrap().pop().unwrap();
-    let properties = |item: &prost_types::Any| {
-        let key = b"R1 pad";
-        item.value.windows(key.len()).filter(|w| w == key).count()
-    };
-    assert_eq!((properties(&first_read), properties(&moved)), (1, 1));
-    let (mock, sent) = kicad_holding(vec![moved]);
+    let base_fp = footprint(&captured(), "R1");
+    let first_read = edited::<board::FootprintInstance>(&base_fp, |fp| {
+        for item in &mut fp.definition.as_mut().unwrap().items {
+            if builders::any_is(item, "kiapi.board.types.Pad") {
+                *item = with_future_field(item);
+                break;
+            }
+        }
+    });
+    let (mock, sent) = kicad_holding(vec![first_read.clone()]);
     let client = KiCadIpcClient::new(&mock.url);
     client
         .get_items_of_types_in(doc_for(BOARD), &TYPES)
         .unwrap();
+    let count_future_tag = |item: &prost_types::Any| {
+        let fp = board::FootprintInstance::decode(item.value.as_slice()).unwrap();
+        let mut count = 0;
+        for child in fp.definition.unwrap().items {
+            if builders::any_is(&child, "kiapi.board.types.Pad") {
+                let mut rest = child.value.as_slice();
+                while !rest.is_empty() {
+                    let (num, wire) = prost::encoding::decode_key(&mut rest).unwrap();
+                    prost::encoding::skip_field(wire, num, &mut rest, Default::default()).unwrap();
+                    if num == 1000 {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    };
+    assert_eq!(count_future_tag(&first_read), 1);
 
     client
-        .update_items_in(doc_for(BOARD), vec![unchanged(&first_read)])
+        .update_items_in(doc_for(BOARD), vec![first_read])
         .unwrap();
 
-    assert_eq!(properties(&sent.lock().unwrap()[0]), 1);
+    assert_eq!(count_future_tag(&sent.lock().unwrap()[0]), 1);
 }
 
-/// A recovering commit runs on a client of its own.
+/// A recovering commit runs on a client of its own and keeps unread fields.
 #[test]
 fn a_recovering_commit_keeps_fields_of_items_read_before_it() {
-    let held = captured();
-    let (mock, sent) = kicad_holding(held.clone());
+    let held = pm_captured();
+    let k10_via = as_kicad10_post_machined_item(&pm_via_raw(&held, PM_FRONT_VIA_ID));
+    let (mock, sent) = kicad_holding(vec![k10_via.clone()]);
     let client = KiCadIpcClient::new(&mock.url);
-    client
-        .get_items_of_types_in(doc_for(BOARD), &TYPES)
+    let read = client
+        .get_items_of_types_in(doc_for(BOARD), &[KiCadObjectType::KotPcbVia])
         .unwrap();
-    let r1 = footprint(&held, "R1");
-    let update = unchanged(&r1);
+    let mut via = board::Via::decode(read[0].value.as_slice()).unwrap();
+    via.position = Some(builders::vec2(106.0, 101.0));
+    let update = builders::pack_any(&via, "kiapi.board.types.Via");
 
     client
-        .run_commit_recovering_in(doc_for(BOARD), "Edit R1", |scoped| {
+        .run_commit_recovering_in(doc_for(BOARD), "Edit via", |scoped| {
             scoped.update_items_in(doc_for(BOARD), vec![update])
         })
         .unwrap();
 
-    assert_eq!(sorted(&sent.lock().unwrap()[0]), sorted(&r1));
+    assert_eq!(
+        sorted_wire_fields(&raw_post_machining(&sent.lock().unwrap()[0].value, 3, 12)),
+        sorted_wire_fields(&raw_post_machining(&k10_via.value, 3, 12))
+    );
 }
 
 const MODEL: &str = "kiapi.board.types.Footprint3DModel";
@@ -691,14 +731,247 @@ fn sorted_wire_fields(bytes: &[u8]) -> Vec<Vec<u8>> {
     fields
 }
 
+/// Rewrite length-delimited field `number` inside `bytes` using `rewrite`.
+fn rewrite_submessage(
+    bytes: &[u8],
+    match_field: impl Fn(u32) -> bool,
+    mut rewrite: impl FnMut(u32, &[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    use prost::encoding::{WireType, decode_key, decode_varint};
+    let mut rest = bytes;
+    let mut out = Vec::new();
+    let mut changed = false;
+    while !rest.is_empty() {
+        let start = rest;
+        let (number, wire) = decode_key(&mut rest).ok()?;
+        let len = match wire {
+            WireType::Varint => {
+                decode_varint(&mut rest).ok()?;
+                0
+            }
+            WireType::SixtyFourBit => 8,
+            WireType::ThirtyTwoBit => 4,
+            WireType::LengthDelimited => usize::try_from(decode_varint(&mut rest).ok()?).ok()?,
+            WireType::StartGroup | WireType::EndGroup => return None,
+        };
+        let content = rest.get(..len)?;
+        rest = &rest[len..];
+        let raw = &start[..start.len() - rest.len()];
+        if wire == WireType::LengthDelimited
+            && match_field(number)
+            && let Some(updated) = rewrite(number, content)
+        {
+            changed = true;
+            prost::encoding::bytes::encode(number, &updated, &mut out);
+        } else {
+            out.extend(raw);
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Rewrite a KiCad 11 `PostMachiningProperties` submessage into KiCad 10's
+/// `int32` varint wire form (`size`/`depth`/`angle` as varints).
+fn kicad10_post_machining_props(bytes: &[u8]) -> Vec<u8> {
+    use prost::encoding::{WireType, decode_key, decode_varint};
+    let mut rest = bytes;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let start = rest;
+        let (number, wire) = decode_key(&mut rest).unwrap();
+        let len = match wire {
+            WireType::Varint => {
+                decode_varint(&mut rest).unwrap();
+                0
+            }
+            WireType::SixtyFourBit => 8,
+            WireType::ThirtyTwoBit => 4,
+            WireType::LengthDelimited => {
+                usize::try_from(decode_varint(&mut rest).unwrap()).unwrap()
+            }
+            WireType::StartGroup | WireType::EndGroup => panic!("unexpected group"),
+        };
+        let content = &rest[..len];
+        rest = &rest[len..];
+        match number {
+            2 => {
+                let d = kiapi::common::types::Distance::decode(content).unwrap();
+                let v = i32::try_from(d.value_nm).unwrap();
+                prost::encoding::int32::encode(2, &v, &mut out);
+            }
+            3 => {
+                let d = kiapi::common::types::Distance::decode(content).unwrap();
+                let v = i32::try_from(d.value_nm).unwrap();
+                prost::encoding::int32::encode(3, &v, &mut out);
+            }
+            4 => {
+                let a = kiapi::common::types::Angle::decode(content).unwrap();
+                let v = (a.value_degrees * 10.0).round() as i32;
+                prost::encoding::int32::encode(4, &v, &mut out);
+            }
+            _ => out.extend(&start[..start.len() - rest.len()]),
+        }
+    }
+    out
+}
+
+fn as_kicad10_post_machined_item(item: &prost_types::Any) -> prost_types::Any {
+    let updated = match builders::any_type_name(item) {
+        "kiapi.board.types.Via" => rewrite_submessage(
+            &item.value,
+            |n| n == 3,
+            |_, stack| {
+                rewrite_submessage(
+                    stack,
+                    |n| matches!(n, 12 | 13),
+                    |_, pm| Some(kicad10_post_machining_props(pm)),
+                )
+            },
+        ),
+        "kiapi.board.types.Pad" => rewrite_submessage(
+            &item.value,
+            |n| n == 6,
+            |_, stack| {
+                rewrite_submessage(
+                    stack,
+                    |n| matches!(n, 12 | 13),
+                    |_, pm| Some(kicad10_post_machining_props(pm)),
+                )
+            },
+        ),
+        "kiapi.board.types.FootprintInstance" => rewrite_submessage(
+            &item.value,
+            |n| n == 6,
+            |_, def| {
+                rewrite_submessage(
+                    def,
+                    |n| n == 11,
+                    |_, child_bytes| {
+                        let mut child = prost_types::Any::decode(child_bytes).ok()?;
+                        if !builders::any_is(&child, "kiapi.board.types.Pad") {
+                            return None;
+                        }
+                        let rewritten = as_kicad10_post_machined_item(&child);
+                        (rewritten.value != child.value).then(|| {
+                            child.value = rewritten.value;
+                            child.encode_to_vec()
+                        })
+                    },
+                )
+            },
+        ),
+        _ => None,
+    };
+    prost_types::Any {
+        type_url: item.type_url.clone(),
+        value: updated.unwrap_or_else(|| item.value.clone()),
+    }
+}
+
 #[test]
-fn post_machined_via_kicad11_decodes_and_round_trips_wire_fields() {
+fn post_machined_via_kicad11_decodes_and_round_trips_directly() {
     let held = pm_captured();
     let raw_front = pm_via_raw(&held, PM_FRONT_VIA_ID);
     let raw_back = pm_via_raw(&held, PM_BACK_VIA_ID);
     let raw_pad = pm_pad_raw(&held, "1");
 
-    // Without the wire bridge, prost rejects KiCad 11's Distance/Angle fields.
+    // Under the vendored 11.0.0-rc1 schema, KiCad 11 decodes directly.
+    let front_via = board::Via::decode(raw_front.value.as_slice()).unwrap();
+    let back_via = board::Via::decode(raw_back.value.as_slice()).unwrap();
+    let pad = board::Pad::decode(raw_pad.value.as_slice()).unwrap();
+    let front_pm = front_via
+        .pad_stack
+        .as_ref()
+        .unwrap()
+        .front_post_machining
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        front_pm.mode,
+        board::ViaDrillPostMachiningMode::VdpmCounterbore as i32
+    );
+    assert_eq!(front_pm.size.unwrap().value_nm, 1_600_000);
+    assert_eq!(front_pm.depth.unwrap().value_nm, 500_000);
+    let back_pm = back_via
+        .pad_stack
+        .as_ref()
+        .unwrap()
+        .back_post_machining
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        back_pm.mode,
+        board::ViaDrillPostMachiningMode::VdpmCountersink as i32
+    );
+    assert_eq!(back_pm.size.unwrap().value_nm, 1_800_000);
+    assert_eq!(back_pm.depth.unwrap().value_nm, 600_000);
+    assert_eq!(back_pm.angle.unwrap().value_degrees, 90.0);
+    let pad_pm = pad
+        .pad_stack
+        .as_ref()
+        .unwrap()
+        .front_post_machining
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        pad_pm.mode,
+        board::ViaDrillPostMachiningMode::VdpmCounterbore as i32
+    );
+    assert_eq!(pad_pm.size.unwrap().value_nm, 2_000_000);
+    assert_eq!(pad_pm.depth.unwrap().value_nm, 400_000);
+
+    let (mock, sent) = kicad_holding(held);
+    let client = KiCadIpcClient::new(&mock.url);
+    let mut moved_front = front_via;
+    moved_front.position = Some(builders::vec2(106.0, 101.0));
+    let mut moved_back = back_via;
+    moved_back.position = Some(builders::vec2(111.0, 101.0));
+    client
+        .get_items_of_types_in(
+            doc_for(PM_BOARD),
+            &[KiCadObjectType::KotPcbVia, KiCadObjectType::KotPcbFootprint],
+        )
+        .unwrap();
+    client
+        .update_items_in(
+            doc_for(PM_BOARD),
+            vec![
+                builders::pack_any(&moved_front, "kiapi.board.types.Via"),
+                builders::pack_any(&moved_back, "kiapi.board.types.Via"),
+            ],
+        )
+        .unwrap();
+    let updates = sent.lock().unwrap().clone();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        sorted_wire_fields(&raw_post_machining(&updates[0].value, 3, 12)),
+        sorted_wire_fields(&raw_post_machining(&raw_front.value, 3, 12))
+    );
+    assert_eq!(
+        sorted_wire_fields(&raw_post_machining(&updates[1].value, 3, 13)),
+        sorted_wire_fields(&raw_post_machining(&raw_back.value, 3, 13))
+    );
+
+    client.move_footprint("J1", 96.0, 102.0).unwrap();
+    let moved_j1 = sent.lock().unwrap().pop().unwrap();
+    let moved_pad = pm_pad_raw(&[moved_j1], "1");
+    assert_eq!(
+        sorted_wire_fields(&raw_post_machining(&moved_pad.value, 6, 12)),
+        sorted_wire_fields(&raw_post_machining(&raw_pad.value, 6, 12))
+    );
+}
+
+#[test]
+fn post_machined_via_kicad10_decodes_and_round_trips_wire_fields() {
+    let held: Vec<_> = pm_captured()
+        .iter()
+        .map(as_kicad10_post_machined_item)
+        .collect();
+    let raw_front = pm_via_raw(&held, PM_FRONT_VIA_ID);
+    let raw_back = pm_via_raw(&held, PM_BACK_VIA_ID);
+    let raw_pad = pm_pad_raw(&held, "1");
+
+    // Without the KiCad 10 wire bridge, prost rejects KiCad 10's int32 varints.
     assert!(board::Via::decode(raw_front.value.as_slice()).is_err());
     assert!(board::Via::decode(raw_back.value.as_slice()).is_err());
     assert!(board::Pad::decode(raw_pad.value.as_slice()).is_err());
@@ -776,7 +1049,7 @@ fn post_machined_via_kicad11_decodes_and_round_trips_wire_fields() {
     );
 
     // Move front-counterbored and back-countersunk vias and assert exact
-    // KiCad 11 post-machining bytes are preserved on UpdateItems.
+    // KiCad 10 post-machining varint bytes are preserved on UpdateItems.
     let mut moved_front = front_via.clone();
     moved_front.position = Some(builders::vec2(106.0, 101.0));
     let mut moved_back = back_via.clone();
@@ -801,7 +1074,7 @@ fn post_machined_via_kicad11_decodes_and_round_trips_wire_fields() {
         sorted_wire_fields(&raw_post_machining(&raw_back.value, 3, 13))
     );
 
-    // Moving J1 keeps pad 1's KiCad 11 front_post_machining wire bytes.
+    // Moving J1 keeps pad 1's KiCad 10 front_post_machining varint wire bytes.
     client.move_footprint("J1", 96.0, 102.0).unwrap();
     let moved_j1 = sent.lock().unwrap().pop().unwrap();
     let moved_pad = pm_pad_raw(&[moved_j1], "1");
@@ -813,7 +1086,10 @@ fn post_machined_via_kicad11_decodes_and_round_trips_wire_fields() {
 
 #[test]
 fn dropping_post_machining_submessage_is_refused() {
-    let held = pm_captured();
+    let held: Vec<_> = pm_captured()
+        .iter()
+        .map(as_kicad10_post_machined_item)
+        .collect();
     let (mock, sent) = kicad_holding(held);
     let client = KiCadIpcClient::new(&mock.url);
     let items = client
@@ -893,8 +1169,11 @@ fn dropping_post_machining_submessage_is_refused() {
 }
 
 #[test]
-fn sibling_replies_with_kicad11_post_machining_decode() {
-    let held = pm_captured();
+fn sibling_replies_with_kicad10_post_machining_decode() {
+    let held: Vec<_> = pm_captured()
+        .iter()
+        .map(as_kicad10_post_machined_item)
+        .collect();
     let raw_front = pm_via_raw(&held, PM_FRONT_VIA_ID);
     let raw_back = pm_via_raw(&held, PM_BACK_VIA_ID);
     let raw_pad = pm_pad_raw(&held, "1");
@@ -909,7 +1188,10 @@ fn sibling_replies_with_kicad11_post_machining_decode() {
     prost::encoding::string::encode(1, &"Power".to_string(), &mut net_class_bytes);
     prost::encoding::bytes::encode(3, &board_settings_bytes, &mut net_class_bytes);
     let net_class = kiapi::common::project::NetClass::decode(net_class_bytes.as_slice());
-    assert!(net_class.is_err(), "raw NetClass must fail without bridge");
+    assert!(
+        net_class.is_err(),
+        "raw KiCad 10 NetClass must fail without bridge"
+    );
 
     // Raw NetClassesResponse and NetClassForNetsResponse bytes.
     let mut nc_resp_bytes = Vec::new();
@@ -1067,7 +1349,7 @@ fn sibling_replies_with_kicad11_post_machining_decode() {
     assert!(board::Via::decode(by_id[0].value.as_slice()).is_ok());
     assert!(board::Via::decode(by_id[1].value.as_slice()).is_ok());
 
-    // CreateItemsResponse echoing a post-machined via
+    // CreateItemsResponse echoing a KiCad 10 post-machined via
     let created = client
         .create_items_in_returning(
             board_doc.clone(),
@@ -1079,7 +1361,7 @@ fn sibling_replies_with_kicad11_post_machining_decode() {
         .unwrap();
     assert!(board::Via::decode(created[0].value.as_slice()).is_ok());
 
-    // UpdateItemsResponse echoing a post-machined via
+    // UpdateItemsResponse echoing a KiCad 10 post-machined via
     client
         .update_items_in(
             board_doc.clone(),
@@ -1090,10 +1372,8 @@ fn sibling_replies_with_kicad11_post_machining_decode() {
         )
         .unwrap();
 
-    // FlipItemsResponse echoing a footprint with post-machined pad
+    // FlipItemsResponse echoing a footprint with KiCad 10 post-machined pad
     let flipped = client.flip_footprint("J1", None, "B.Cu").unwrap();
-    // The mock doesn't mutate J1's layer on GetItems after flip, so readback
-    // reports Uncertain for the layer — NOT a decode error on FlipItemsResponse.
     assert!(
         matches!(
             flipped,
@@ -1141,18 +1421,22 @@ fn sibling_replies_with_kicad11_post_machining_decode() {
 }
 
 #[test]
-fn kicad10_int32_post_machining_is_untouched() {
+fn kicad11_distance_angle_post_machining_is_untouched() {
     let held = pm_captured();
     let plain_bytes = pm_via_raw(&held, PM_PLAIN_VIA_ID);
     let mut via = board::Via::decode(plain_bytes.value.as_slice()).unwrap();
     via.pad_stack.as_mut().unwrap().front_post_machining = Some(board::PostMachiningProperties {
         mode: board::ViaDrillPostMachiningMode::VdpmCounterbore as i32,
-        size: 1_600_000,
-        depth: 500_000,
-        angle: 900,
+        size: Some(kiapi::common::types::Distance {
+            value_nm: 1_600_000,
+        }),
+        depth: Some(kiapi::common::types::Distance { value_nm: 500_000 }),
+        angle: Some(kiapi::common::types::Angle {
+            value_degrees: 90.0,
+        }),
     });
-    let k10_via = builders::pack_any(&via, "kiapi.board.types.Via");
-    let (mock, _) = kicad_holding(vec![k10_via]);
+    let k11_via = builders::pack_any(&via, "kiapi.board.types.Via");
+    let (mock, _) = kicad_holding(vec![k11_via]);
     let client = KiCadIpcClient::new(&mock.url);
     let items = client
         .get_items_of_types_in(doc_for(PM_BOARD), &[KiCadObjectType::KotPcbVia])
@@ -1163,18 +1447,15 @@ fn kicad10_int32_post_machining_is_untouched() {
         pm.mode,
         board::ViaDrillPostMachiningMode::VdpmCounterbore as i32
     );
-    assert_eq!(pm.size, 1_600_000);
-    assert_eq!(pm.depth, 500_000);
-    assert_eq!(pm.angle, 900);
+    assert_eq!(pm.size.unwrap().value_nm, 1_600_000);
+    assert_eq!(pm.depth.unwrap().value_nm, 500_000);
+    assert_eq!(pm.angle.unwrap().value_degrees, 90.0);
 }
 
 #[test]
-fn kicad11_post_machining_mode_zero_round_trips() {
+fn kicad10_post_machining_mode_zero_round_trips() {
     let mut pm_bytes = Vec::new();
-    let dist = kiapi::common::types::Distance {
-        value_nm: 1_600_000,
-    };
-    prost::encoding::bytes::encode(2, &dist.encode_to_vec(), &mut pm_bytes);
+    prost::encoding::int32::encode(2, &1_600_000, &mut pm_bytes);
     let mut stack_bytes = Vec::new();
     prost::encoding::bytes::encode(12, &pm_bytes, &mut stack_bytes);
     let mut via =
@@ -1187,7 +1468,7 @@ fn kicad11_post_machining_mode_zero_round_trips() {
         value: via_bytes,
     };
 
-    let (mock, sent) = kicad_holding(vec![raw_via.clone()]);
+    let (mock, sent) = kicad_holding(vec![raw_via]);
     let client = KiCadIpcClient::new(&mock.url);
     let items = client
         .get_items_of_types_in(doc_for(PM_BOARD), &[KiCadObjectType::KotPcbVia])
@@ -1213,21 +1494,49 @@ fn kicad11_post_machining_mode_zero_round_trips() {
 }
 
 #[test]
-fn corrupt_kicad11_post_machining_fails_closed() {
+fn corrupt_kicad10_post_machining_fails_closed() {
     let base =
         board::Via::decode(pm_via_raw(&pm_captured(), PM_PLAIN_VIA_ID).value.as_slice()).unwrap();
-    for (field, corrupt) in [
-        // Truncated varint for Distance (fields 2, 3) and Angle (field 4)
-        (2u32, b"\xff".as_slice()),
-        (3u32, b"\xff".as_slice()),
-        (4u32, b"\xff".as_slice()),
-        // Valid protobuf bytes with wrong inner wire type
-        (2u32, b"\x0a\x01a".as_slice()),
-        (3u32, b"\x0a\x01a".as_slice()),
-        (4u32, b"\x08\x01".as_slice()),
+    for (field, wire, corrupt) in [
+        // Wrong wire types (64-bit / 32-bit) must not be stripped as KiCad 10 varints.
+        (
+            2u32,
+            prost::encoding::WireType::SixtyFourBit,
+            [0u8; 8].as_slice(),
+        ),
+        (
+            3u32,
+            prost::encoding::WireType::ThirtyTwoBit,
+            [0u8; 4].as_slice(),
+        ),
+        (
+            4u32,
+            prost::encoding::WireType::ThirtyTwoBit,
+            [0u8; 4].as_slice(),
+        ),
+        // Corrupt length-delimited Distance / Angle messages must fail closed.
+        (
+            2u32,
+            prost::encoding::WireType::LengthDelimited,
+            b"\xff".as_slice(),
+        ),
+        (
+            3u32,
+            prost::encoding::WireType::LengthDelimited,
+            b"\xff".as_slice(),
+        ),
+        (
+            4u32,
+            prost::encoding::WireType::LengthDelimited,
+            b"\x08\x01".as_slice(),
+        ),
     ] {
         let mut pm_bytes = Vec::new();
-        prost::encoding::bytes::encode(field, &corrupt.to_vec(), &mut pm_bytes);
+        prost::encoding::encode_key(field, wire, &mut pm_bytes);
+        if wire == prost::encoding::WireType::LengthDelimited {
+            prost::encoding::encode_varint(corrupt.len() as u64, &mut pm_bytes);
+        }
+        pm_bytes.extend_from_slice(corrupt);
         let mut stack_bytes = Vec::new();
         prost::encoding::bytes::encode(12, &pm_bytes, &mut stack_bytes);
         let mut via = base.clone();
@@ -1245,7 +1554,7 @@ fn corrupt_kicad11_post_machining_fails_closed() {
             .unwrap();
         assert!(
             board::Via::decode(items[0].value.as_slice()).is_err(),
-            "corrupt field {field} ({corrupt:?}) must fail closed"
+            "corrupt field {field} ({wire:?}, {corrupt:?}) must fail closed"
         );
     }
 }

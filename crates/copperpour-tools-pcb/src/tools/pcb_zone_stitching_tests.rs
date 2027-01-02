@@ -3685,6 +3685,8 @@ fn copper_shapes_and_text_are_read_from_kicads_live_board() {
                         ..Default::default()
                     }),
                 }),
+                start_ending: None,
+                end_ending: None,
                 geometry: Some(common::graphic_shape::Geometry::Rectangle(
                     common::GraphicRectangleAttributes {
                         top_left: Some(vec2(1.0, 1.0)),
@@ -3824,6 +3826,8 @@ fn a_live_edge_polygon_keeps_its_arcs_chord_error() {
         layer: board::BoardLayer::BlEdgeCuts as i32,
         shape: Some(common::GraphicShape {
             attributes: None,
+            start_ending: None,
+            end_ending: None,
             geometry: Some(common::graphic_shape::Geometry::Polygon(common::PolySet {
                 polygons: vec![common::PolygonWithHoles {
                     outline: Some(common::PolyLine {
@@ -3880,6 +3884,8 @@ fn a_live_copper_polygons_holes_are_not_filled() {
                     ..Default::default()
                 }),
             }),
+            start_ending: None,
+            end_ending: None,
             geometry: Some(common::graphic_shape::Geometry::Polygon(common::PolySet {
                 polygons: vec![
                     common::PolygonWithHoles {

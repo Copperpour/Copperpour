@@ -83,7 +83,7 @@ pub(crate) fn post_machined(via: &prost_types::Any) -> prost_types::Any {
     let sides: Vec<_> = machining.iter().map(|(number, _)| *number).collect();
     assert_eq!(sides, [12, 13]);
     let machined = with_post_machining(via, &machining);
-    assert!(board::Via::decode(machined.value.as_slice()).is_err());
+    assert!(board::Via::decode(machined.value.as_slice()).is_ok());
     machined
 }
 

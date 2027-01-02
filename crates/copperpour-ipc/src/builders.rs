@@ -235,6 +235,7 @@ pub fn build_track(
         net: Some(net(net_name, net_code)),
         parent: None,
         solder_mask: None, // KiCad 10.0.7+; absent, as before the sync
+        custom_properties: vec![],
     }
 }
 
@@ -263,6 +264,7 @@ pub fn build_track_arc(
         net: Some(net(net_name, net_code)),
         parent: None,
         solder_mask: None, // KiCad 10.0.7+; absent, as before the sync
+        custom_properties: vec![],
     }
 }
 
@@ -330,6 +332,7 @@ pub fn build_via(
         teardrop: None,
         zone_layer_overrides: vec![],
         is_free: false,
+        custom_properties: vec![],
     }
 }
 
@@ -437,6 +440,7 @@ pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zo
         // reads an unknown smoothing mode as none.
         corner_smoothing: ZoneCornerSmoothingMode::ZcsmUnknown as i32,
         corner_radius: None,
+        thieving_settings: None,
     };
 
     kiapi::board::types::Zone {
@@ -456,6 +460,7 @@ pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zo
         layer_properties: vec![],
         settings: Some(kiapi::board::types::zone::Settings::CopperSettings(copper)),
         parent: None,
+        custom_properties: vec![],
     }
 }
 
@@ -515,6 +520,7 @@ pub fn build_rule_area(spec: &RuleAreaSpec<'_>) -> kiapi::board::types::Zone {
             settings,
         )),
         parent: None,
+        custom_properties: vec![],
     }
 }
 
@@ -654,6 +660,8 @@ fn board_shape(
         shape: Some(kiapi::common::types::GraphicShape {
             attributes: Some(attrs),
             geometry: Some(geometry),
+            start_ending: None,
+            end_ending: None,
         }),
         layer: layer_from_name(layer) as i32,
         net: None,
@@ -661,6 +669,8 @@ fn board_shape(
         locked: kiapi::common::types::LockedState::LsUnlocked as i32,
         parent: None,
         solder_mask: None, // KiCad 10.0.7+; absent, as before the sync
+        pad_custom_shape_options: None,
+        custom_properties: vec![],
     }
 }
 
@@ -1109,7 +1119,7 @@ pub fn board_text_with_style(
                 angle: Some(kiapi::common::types::Angle {
                     value_degrees: rotation_deg,
                 }),
-                line_spacing: 1.0,
+                line_spacing: Some(1.0),
                 stroke_width: Some(distance(style.stroke_width_mm)),
                 italic: style.italic,
                 bold: style.bold,
@@ -1119,6 +1129,7 @@ pub fn board_text_with_style(
                 multiline: false,
                 keep_upright: false,
                 size: Some(vec2(size_mm, size_mm)),
+                color: None,
             }),
             text: text.to_string(),
             hyperlink: String::new(),
@@ -1127,6 +1138,7 @@ pub fn board_text_with_style(
         knockout: false,
         locked: kiapi::common::types::LockedState::LsUnlocked as i32,
         parent: None,
+        custom_properties: vec![],
     }
 }
 
@@ -1229,7 +1241,7 @@ pub fn build_board_table(spec: &BoardTableSpec<'_>) -> anyhow::Result<kiapi::boa
                         },
                         vertical_alignment: VerticalAlignment::VaCenter as i32,
                         angle: Some(Angle { value_degrees: 0.0 }),
-                        line_spacing: 1.0,
+                        line_spacing: Some(1.0),
                         stroke_width: Some(Distance {
                             value_nm: if cell.header {
                                 BOARD_TABLE_HEADER_STROKE_NM
@@ -1248,6 +1260,7 @@ pub fn build_board_table(spec: &BoardTableSpec<'_>) -> anyhow::Result<kiapi::boa
                             x_nm: BOARD_TABLE_TEXT_SIZE_NM,
                             y_nm: BOARD_TABLE_TEXT_SIZE_NM,
                         }),
+                        color: None,
                     }),
                     text: cell.text.clone(),
                     border_enabled: true,
@@ -1260,9 +1273,12 @@ pub fn build_board_table(spec: &BoardTableSpec<'_>) -> anyhow::Result<kiapi::boa
                 locked: LockedState::LsUnlocked as i32,
                 parent: None,
                 knockout: false,
+                custom_properties: vec![],
+                border_stroke: None,
             }),
             column_span: 1,
             row_span: 1,
+            custom_properties: vec![],
         })
         .collect();
 
@@ -1281,6 +1297,7 @@ pub fn build_board_table(spec: &BoardTableSpec<'_>) -> anyhow::Result<kiapi::boa
         column_separators: TableStrokeMode::TsmEnabled as i32,
         separators_stroke: Some(stroke()),
         parent: None,
+        custom_properties: vec![],
     })
 }
 

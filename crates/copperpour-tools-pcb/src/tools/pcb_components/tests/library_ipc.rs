@@ -938,7 +938,7 @@ async fn place_component_sends_the_librarys_reference_and_value() {
         assert_eq!(shown.text, text);
         let attributes = shown.attributes.as_ref().unwrap();
         assert_eq!(attributes.stroke_width.unwrap().value_nm, 150_000);
-        assert_eq!(attributes.line_spacing, 1.0);
+        assert_eq!(attributes.line_spacing, Some(1.0));
         assert!(attributes.keep_upright, "{} keeps upright", field.name);
     }
 }

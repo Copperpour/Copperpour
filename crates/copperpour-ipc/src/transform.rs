@@ -329,6 +329,18 @@ fn xform_graphic_shape(
             xform_vec2(&mut bez.control2, xf);
             xform_vec2(&mut bez.end, xf);
         }
+        Some(Geometry::Ellipse(_) | Geometry::EllipseArc(_)) => {
+            if reference.is_empty() {
+                anyhow::bail!(
+                    "Copperpour cannot move or rotate an ellipse graphic; move it in KiCad"
+                );
+            }
+            return Err(PreflightRefusal::check_failed(format!(
+                "cannot move or rotate footprint '{reference}': it contains an ellipse graphic; \
+                 make the change in KiCad"
+            ))
+            .into());
+        }
         None => {}
     }
     Ok(())
@@ -646,14 +658,14 @@ pub fn transform_polygon(polygon: &mut common::PolygonWithHoles, xf: &Xform) {
 
 /// A board graphic carried by `xf` as a footprint's graphic is. A rounded
 /// rectangle turned by an angle that is not a multiple of 90° is refused: it
-/// has no exact form there. So is a graphic without a geometry, an ellipse of
-/// KiCad 11 say, which would stay where it is (#1900).
+/// has no exact form there. So are ellipses and elliptical arcs, and a
+/// graphic without a geometry (#1900).
 pub fn transform_board_graphic(gs: &mut board::BoardGraphicShape, xf: &Xform) -> Result<()> {
     anyhow::ensure!(
         gs.shape
             .as_ref()
             .is_some_and(|shape| shape.geometry.is_some()),
-        "Copperpour cannot read its geometry, as with an ellipse of KiCad 11; move it in KiCad"
+        "Copperpour cannot read its geometry; move it in KiCad"
     );
     if let Some(layer) = rounded_off_axis(gs, xf) {
         anyhow::bail!(
@@ -1064,6 +1076,7 @@ mod tests {
             parent: Some(common::Kiid {
                 value: "83a1c1ab-7932-487b-8ebc-9a7a98d9cd20".to_string(),
             }),
+            custom_properties: vec![],
         };
         let at = |position| board::ReferencePoint {
             position: Some(position),
@@ -1263,7 +1276,8 @@ mod tests {
 
     #[test]
     fn model_body_and_group_items_pass_through_untouched() {
-        // Opaque content: the vendored protocol has no `Body3D`.
+        // Opaque placeholder content; transform_footprint_children passes these
+        // item types through without decoding or modifying them.
         let items = ["Footprint3DModel", "Body3D", "Group"].map(|name| prost_types::Any {
             type_url: format!("type.googleapis.com/kiapi.board.types.{name}"),
             value: name.as_bytes().to_vec(),

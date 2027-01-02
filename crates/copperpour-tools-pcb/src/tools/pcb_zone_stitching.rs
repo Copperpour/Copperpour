@@ -2566,7 +2566,7 @@ fn live_graphic(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShap
                 }
                 Some(rings)
             }
-            Geometry::Bezier(_) => None,
+            Geometry::Bezier(_) | Geometry::Ellipse(_) | Geometry::EllipseArc(_) => None,
         })();
     let Some(layer) = copper else {
         match outlines {

@@ -461,8 +461,10 @@ fn property(
             knockout: knockout.unwrap_or(false),
             locked: LockedState::LsUnlocked as i32,
             parent: None,
+            custom_properties: vec![],
         }),
         visible: !hidden.unwrap_or(false),
+        custom_properties: vec![],
     }))
 }
 
@@ -634,7 +636,7 @@ fn property_effects(
         horizontal_alignment: horizontal as i32,
         vertical_alignment: vertical as i32,
         angle: None,
-        line_spacing: line_spacing.unwrap_or(1.0),
+        line_spacing: Some(line_spacing.unwrap_or(1.0)),
         stroke_width: Some(copperpour_ipc::builders::distance(
             thickness.unwrap_or(width * 0.15),
         )),
@@ -648,6 +650,7 @@ fn property_effects(
         // The caller sets this from the property's `(unlocked …)` clause.
         keep_upright: true,
         size: Some(copperpour_ipc::builders::vec2(width, height)),
+        color: None,
     })
 }
 
@@ -719,6 +722,7 @@ pub fn build_reference_point(
         size: Some(copperpour_ipc::builders::distance(point.size)),
         locked: kiapi::common::types::LockedState::LsUnlocked as i32,
         parent: None,
+        custom_properties: vec![],
     })
 }
 
@@ -3515,7 +3519,7 @@ mod tests {
         let font = value.text.as_ref().unwrap().text.as_ref().unwrap();
         let attributes = font.attributes.as_ref().unwrap();
         assert_eq!(attributes.stroke_width.as_ref().unwrap().value_nm, 150_000);
-        assert_eq!(attributes.line_spacing, 1.0);
+        assert_eq!(attributes.line_spacing, Some(1.0));
 
         assert_eq!(properties.custom.len(), 1);
         let generator = &properties.custom[0];

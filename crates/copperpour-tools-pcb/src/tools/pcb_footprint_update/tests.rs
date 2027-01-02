@@ -214,6 +214,7 @@ pub(super) fn current_instance(
         embedded_files: None,
         variants: vec![],
         symbol_units: vec![],
+        custom_properties: vec![],
     }
 }
 
@@ -1418,4 +1419,425 @@ pub(super) fn issue_300_refresh_of(
 
 pub(super) fn decode_captured_footprint(bytes: &[u8]) -> kiapi::board::types::FootprintInstance {
     kiapi::board::types::FootprintInstance::decode(bytes).expect("captured footprint decodes")
+}
+
+#[test]
+fn kicad11_fields_survive_refresh_or_refuse_rebuild() {
+    let library = parse_library_footprint("Test:Socket", INNER_PAD_R0402).unwrap();
+
+    // 1. height, exclude_from_simulation (instance and definition), pad
+    // custom_properties, and sim_electrical_type survive refresh.
+    let mut current = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    current.attributes.as_mut().unwrap().exclude_from_simulation = true;
+    let def = current.definition.as_mut().unwrap();
+    def.height = Some(kiapi::common::types::Distance {
+        value_nm: 3_500_000,
+    });
+    def.attributes = Some(kiapi::board::types::FootprintAttributes {
+        exclude_from_simulation: true,
+        ..Default::default()
+    });
+    for item in &mut def.items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            if pad.number == "1" {
+                pad.custom_properties = vec![kiapi::common::types::CustomProperty {
+                    key: "Vendor".into(),
+                    value: "Acme".into(),
+                }];
+                pad.sim_electrical_type =
+                    kiapi::board::types::PadSimElectricalType::PsetSource as i32;
+                *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+            }
+        }
+    }
+    let four_layers = || CopperStack::new(4).unwrap();
+    let prepared = build_updated_instance(
+        &current,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .unwrap();
+    let updated =
+        kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
+    assert!(updated.attributes.as_ref().unwrap().exclude_from_simulation);
+    assert!(
+        updated
+            .definition
+            .as_ref()
+            .unwrap()
+            .attributes
+            .as_ref()
+            .unwrap()
+            .exclude_from_simulation
+    );
+    assert_eq!(
+        updated
+            .definition
+            .as_ref()
+            .unwrap()
+            .height
+            .unwrap()
+            .value_nm,
+        3_500_000
+    );
+    let pad1 = decoded_pads(&updated)
+        .into_iter()
+        .find(|p| p.number == "1")
+        .unwrap();
+    assert_eq!(pad1.custom_properties.len(), 1);
+    assert_eq!(pad1.custom_properties[0].key, "Vendor");
+    assert_eq!(
+        pad1.sim_electrical_type,
+        kiapi::board::types::PadSimElectricalType::PsetSource as i32
+    );
+
+    // 2. When fabrication attributes are reset, exclude_from_simulation resets too.
+    let reset = build_updated_instance(
+        &current,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets {
+            fabrication_attributes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let reset_fp =
+        kiapi::board::types::FootprintInstance::decode(reset.item.value.as_slice()).unwrap();
+    assert!(!reset_fp.attributes.unwrap().exclude_from_simulation);
+    assert!(
+        !reset_fp
+            .definition
+            .as_ref()
+            .unwrap()
+            .attributes
+            .as_ref()
+            .is_some_and(|attrs| attrs.exclude_from_simulation)
+    );
+
+    // 3. Removing a pad that holds KiCad 11 custom properties refuses.
+    let mut single_pad_lib = library.clone();
+    let idx = single_pad_lib
+        .pads
+        .iter()
+        .position(|p| p.number == "1")
+        .expect("INNER_PAD_R0402 has pad 1");
+    single_pad_lib.pads.remove(idx);
+    single_pad_lib.pad_properties.remove(idx);
+    single_pad_lib.pad_zones.remove(idx);
+    single_pad_lib.pad_margins.remove(idx);
+    // Clear pad 1's net so removal hits the KiCad 11 metadata refusal instead
+    // of the earlier connected-pad net refusal.
+    let mut unconnected = current.clone();
+    for item in &mut unconnected.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            if pad.number == "1" {
+                pad.net = None;
+                *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+            }
+        }
+    }
+    let err = build_updated_instance(
+        &unconnected,
+        &single_pad_lib,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse removing pad with KiCad 11 data");
+    assert!(
+        err.to_string()
+            .contains("library update removes pad 1, which holds KiCad 11 data"),
+        "{err}"
+    );
+
+    // 4. Placed graphics with KiCad 11 custom_properties or start_ending refuse.
+    let mut with_custom_prop = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    let mut graphic = builders::board_segment("F.SilkS", 0.12, 0.0, 0.0, 1.0, 0.0);
+    graphic.custom_properties = vec![kiapi::common::types::CustomProperty {
+        key: "Note".into(),
+        value: "keep".into(),
+    }];
+    with_custom_prop
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(builders::pack_any(
+            &graphic,
+            "kiapi.board.types.BoardGraphicShape",
+        ));
+    let err = build_updated_instance(
+        &with_custom_prop,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse graphic with KiCad 11 custom properties");
+    assert!(err.to_string().contains("KiCad 11 graphic data"), "{err}");
+
+    let mut with_ending = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    let mut ending_graphic = builders::board_segment("F.SilkS", 0.12, 0.0, 0.0, 1.0, 0.0);
+    ending_graphic.shape.as_mut().unwrap().start_ending = Some(kiapi::common::types::LineEnding {
+        style: kiapi::common::types::LineEndingStyle::LesArrow as i32,
+        ..Default::default()
+    });
+    with_ending
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(builders::pack_any(
+            &ending_graphic,
+            "kiapi.board.types.BoardGraphicShape",
+        ));
+    let err = build_updated_instance(
+        &with_ending,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse graphic with KiCad 11 line ending");
+    assert!(err.to_string().contains("KiCad 11 graphic data"), "{err}");
+
+    // 5. Nested custom-shape pad options, Body3D, and Field custom properties refuse.
+    let mut with_custom_pad = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    let mut custom_shape = builders::board_segment("F.Cu", 0.12, 0.0, 0.0, 1.0, 0.0);
+    custom_shape.pad_custom_shape_options =
+        Some(kiapi::board::types::PadCustomShapeOptions::default());
+    for item in &mut with_custom_pad.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            if pad.number == "1" {
+                pad.pad_stack
+                    .get_or_insert_with(Default::default)
+                    .copper_layers
+                    .push(kiapi::board::types::PadStackLayer {
+                        custom_shapes: vec![custom_shape],
+                        ..Default::default()
+                    });
+                *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+                break;
+            }
+        }
+    }
+    let err = build_updated_instance(
+        &with_custom_pad,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse pad custom_shape with KiCad 11 options");
+    assert!(
+        err.to_string().contains("KiCad 11 custom-shape data"),
+        "{err}"
+    );
+
+    let mut with_body = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    with_body
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(builders::pack_any(
+            &kiapi::board::types::Body3D::default(),
+            "kiapi.board.types.Body3D",
+        ));
+    let err = build_updated_instance(
+        &with_body,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse Body3D child");
+    assert!(err.to_string().contains("Body3D"), "{err}");
+
+    let mut with_field = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    let mut custom_field = field("Note", "abc", 0.0, 0.0, false);
+    custom_field.text.as_mut().unwrap().custom_properties =
+        vec![kiapi::common::types::CustomProperty {
+            key: "k".into(),
+            value: "v".into(),
+        }];
+    with_field
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(builders::pack_any(&custom_field, "kiapi.board.types.Field"));
+    let err = build_updated_instance(
+        &with_field,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse Field with nested BoardText custom_properties");
+    assert!(
+        err.to_string().contains("KiCad 11 field custom properties"),
+        "{err}"
+    );
+
+    let prop = vec![kiapi::common::types::CustomProperty {
+        key: "k".into(),
+        value: "v".into(),
+    }];
+    let child_cases = [
+        (
+            builders::pack_any(
+                &kiapi::board::types::BoardText {
+                    custom_properties: prop.clone(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.BoardText",
+            ),
+            "KiCad 11 text custom properties",
+        ),
+        (
+            builders::pack_any(
+                &kiapi::board::types::BoardTextBox {
+                    custom_properties: prop.clone(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.BoardTextBox",
+            ),
+            "KiCad 11 text-box custom properties",
+        ),
+        (
+            builders::pack_any(
+                &kiapi::board::types::ReferencePoint {
+                    custom_properties: prop.clone(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.ReferencePoint",
+            ),
+            "KiCad 11 reference-point custom properties",
+        ),
+        (
+            builders::pack_any(
+                &kiapi::board::types::Zone {
+                    custom_properties: prop,
+                    ..Default::default()
+                },
+                "kiapi.board.types.Zone",
+            ),
+            "KiCad 11 zone custom properties",
+        ),
+    ];
+    for (child, expected) in child_cases {
+        let mut with_child = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+        with_child.definition.as_mut().unwrap().items.push(child);
+        let err = build_updated_instance(
+            &with_child,
+            &library,
+            four_layers(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            Resets::default(),
+        )
+        .expect_err("must refuse child with KiCad 11 custom_properties");
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+
+    // 6. Duplicate pads sharing a number with default vs non-default KiCad 11 values refuse.
+    let mut dup_role = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    let mut extra_pad = decoded_pads(&dup_role)
+        .into_iter()
+        .find(|p| p.number == "1")
+        .unwrap();
+    extra_pad.id = Some(kiapi::common::types::Kiid {
+        value: "dup-pad-1".into(),
+    });
+    extra_pad.sim_electrical_type = kiapi::board::types::PadSimElectricalType::PsetNone as i32;
+    for item in &mut dup_role.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            if pad.number == "1" {
+                pad.sim_electrical_type =
+                    kiapi::board::types::PadSimElectricalType::PsetSource as i32;
+                *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+                break;
+            }
+        }
+    }
+    dup_role
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(builders::pack_any(&extra_pad, "kiapi.board.types.Pad"));
+    let err = build_updated_instance(
+        &dup_role,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse [PSET_SOURCE, PSET_NONE] duplicate pads");
+    assert!(
+        err.to_string()
+            .contains("conflicting KiCad 11 simulation roles"),
+        "{err}"
+    );
+
+    let mut dup_props = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    let mut extra_pad2 = decoded_pads(&dup_props)
+        .into_iter()
+        .find(|p| p.number == "1")
+        .unwrap();
+    extra_pad2.id = Some(kiapi::common::types::Kiid {
+        value: "dup-pad-2".into(),
+    });
+    extra_pad2.custom_properties = vec![];
+    for item in &mut dup_props.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            if pad.number == "1" {
+                pad.custom_properties = vec![kiapi::common::types::CustomProperty {
+                    key: "Vendor".into(),
+                    value: "Acme".into(),
+                }];
+                *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+                break;
+            }
+        }
+    }
+    dup_props
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(builders::pack_any(&extra_pad2, "kiapi.board.types.Pad"));
+    let err = build_updated_instance(
+        &dup_props,
+        &library,
+        four_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .expect_err("must refuse [non-empty, empty] custom_properties duplicate pads");
+    assert!(
+        err.to_string()
+            .contains("conflicting KiCad 11 custom properties"),
+        "{err}"
+    );
 }

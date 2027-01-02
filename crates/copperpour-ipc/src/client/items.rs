@@ -209,7 +209,7 @@ impl KiCadIpcClient {
     pub fn get_net_classes(&self) -> Result<Vec<kiapi::common::project::NetClass>> {
         let response = unpack_required::<kiapi::common::commands::NetClassesResponse>(
             self.send_command(
-                &kiapi::common::commands::GetNetClasses {},
+                &kiapi::common::commands::GetNetClasses { project: None },
                 "kiapi.common.commands.GetNetClasses",
             )?,
             "GetNetClasses",
@@ -225,6 +225,7 @@ impl KiCadIpcClient {
         let command = kiapi::common::commands::SetNetClasses {
             net_classes: classes,
             merge_mode: kiapi::common::types::MapMergeMode::MmmMerge as i32,
+            project: None,
         };
         self.send_command(&command, "kiapi.common.commands.SetNetClasses")?;
         Ok(())
