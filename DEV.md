@@ -148,6 +148,9 @@ with `is_error: true`:
 Plain clients show `message`, structured ones match `kind`; the observer's `error_kind`
 column comes from `extract_error_kind()`, so JSONL logs share the vocabulary.
 
+A result whose only block is a JSON object, such as this one, is also served as
+`structuredContent` (`CallToolResult::into_response`).
+
 | `kind` | When |
 |--------|------|
 | `toolset_not_loaded` | Tool exists but its toolset isn't loaded |

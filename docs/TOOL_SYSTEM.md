@@ -159,7 +159,8 @@ claim.
 
 `CallToolResult` does not provide a separate top-level structured error object.
 `crates/copperpour-tool-api/src/mcp/error.rs` serializes the error detail into text
-content while setting `is_error`.
+content while setting `is_error`. When that text is the only block, the response
+repeats the object as MCP `structuredContent`.
 
 Common error kinds include `toolset_not_loaded`, `unknown_tool`,
 `invalid_argument`, `file_not_found`, `conflict`, `stale_target`,

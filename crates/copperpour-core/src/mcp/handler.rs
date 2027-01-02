@@ -3300,6 +3300,7 @@ mod client_adaptation_tests {
         let first_body: Value =
             serde_json::from_str(first["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(first_body["guidance_notice"], "run copperpour init");
+        assert_eq!(first["structuredContent"], first_body);
 
         // Subsequent tool calls in the same drifted session keep `guidance_notice`
         // visible through the end of a multi-tool turn, while `take_notice()` on

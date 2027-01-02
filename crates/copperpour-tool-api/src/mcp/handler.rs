@@ -656,7 +656,7 @@ impl McpHandler {
                 let call_result = self
                     .in_progress_scope(&params, self.execute_tool(&params))
                     .await;
-                Ok(serde_json::to_value(call_result)?)
+                Ok(call_result.into_response()?)
             }
 
             "resources/list" => Ok(self.hooks.list_resources(req.params.as_ref())?),
