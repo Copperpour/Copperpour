@@ -202,7 +202,9 @@ pub fn tools() -> Vec<ToolDef> {
          (dogbone: diagonal offset by quadrant; inline: a full pitch outward) and a stub \
          trace. The pitch is DETECTED from the pad grid and reported, never assumed. \
          'apply' executes the whole plan as one KiCad undo commit over live IPC and \
-         requires the board open in KiCad; if KiCad then stores any of it, or other copper, on \
+         requires the board open in KiCad. A plan that would touch copper of another net, or on a \
+         net a pad with no net, is refused as plan_blocked before writing; if KiCad then stores \
+         any of it, or other copper, on \
          another net, all of it is undone and the call fails with plan_blocked, or \
          ipc_outcome_unknown when that is not confirmed: inspect the board before retrying. The \
          default returns the plan for review.",
@@ -1476,7 +1478,26 @@ async fn handle_bga_fanout(
             )
         })
         .collect();
+    let planned: Vec<_> = stubs
+        .iter()
+        .zip(&net_stubs)
+        .zip(&via_list)
+        .flat_map(|((stub, (net, x1, y1, x2, y2)), (via_net, x, y))| {
+            let of_pad =
+                |item: &str| format!("{item} of pad {}", stub["pad"].as_str().unwrap_or("?"));
+            let ends = (*x1, *y1, *x2, *y2);
+            [
+                pcb_routing::planned_track(&of_pad("stub"), ends, track_width, "F.Cu", net),
+                pcb_routing::planned_via(&of_pad("via"), (*x, *y), via_pad, via_net),
+            ]
+        })
+        .collect();
     let created = match super::with_bound_board_ipc_classified(ctx, &board, move |c, document| {
+        if let Some(refusal) =
+            pcb_routing::other_net_refusal(c, &document, "plan_bga_fanout", &planned)?
+        {
+            return Ok(Err(refusal));
+        }
         c.apply_fanout(
             document,
             &net_stubs,
@@ -1486,10 +1507,12 @@ async fn handle_bga_fanout(
             via_drill,
             via_pad,
         )
+        .map(Ok)
     })
     .await?
     {
-        Ok(super::BoardBinding::Bound(created)) => created,
+        Ok(super::BoardBinding::Bound(Ok(created))) => created,
+        Ok(super::BoardBinding::Bound(Err(refusal))) => return Ok(refusal),
         Ok(super::BoardBinding::Unserved { absence, message }) => {
             return Ok(super::ipc_unserved_result(absence, &message));
         }
@@ -5607,7 +5630,7 @@ mod tests {
     #[tokio::test]
     async fn bga_fanout_apply_puts_back_copper_kicad_moved_to_another_net() {
         use crate::tools::pcb_board::board_mock::{
-            ItemStore, ctx_talking_to, spawn_kicad_holding_items,
+            ItemStore, copper_check_reads, ctx_talking_to, spawn_kicad_holding_items,
         };
         use copperpour_ipc::builders::{build_via, net, pack_any};
         use std::sync::{Arc, Mutex};
@@ -5635,7 +5658,7 @@ mod tests {
                 if command.type_url.ends_with("EndCommit") && store.deletes == 0 {
                     store.items[0] = other("BGA_A1");
                 }
-                None
+                copper_check_reads(command)
             },
         );
         let result = handle_bga_fanout(
@@ -5663,7 +5686,9 @@ mod tests {
 
     #[tokio::test]
     async fn bga_fanout_apply_reports_an_unconfirmed_publish() {
-        use crate::tools::pcb_board::board_mock::{board_document, ctx_talking_to};
+        use crate::tools::pcb_board::board_mock::{
+            board_document, copper_check_reads, ctx_talking_to,
+        };
         use copperpour_ipc::builders::pack_any;
         use copperpour_ipc::proto::kiapi::common::{
             ApiResponse, ApiResponseStatus, ApiStatusCode, commands as cmd, types,
@@ -5733,7 +5758,8 @@ mod tests {
                         // KiCad received the publish, but the reply cannot establish its outcome.
                         return ApiResponse::default();
                     }
-                    _ => panic!("unexpected command {name}"),
+                    _ => copper_check_reads(&command)
+                        .unwrap_or_else(|| panic!("unexpected command {name}")),
                 };
                 ApiResponse {
                     status: Some(ApiResponseStatus {
@@ -5761,6 +5787,11 @@ mod tests {
             *commands.lock().unwrap(),
             [
                 "GetOpenDocuments",
+                "GetBoardEnabledLayers",
+                "GetItems",
+                "GetItems",
+                "GetItems",
+                "GetItems",
                 "BeginCommit",
                 "GetItems",
                 "CreateItems",

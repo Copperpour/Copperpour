@@ -57,11 +57,17 @@ fn kicad(
             if command.type_url.ends_with("GetItems") {
                 let mut via = copperpour_ipc::builders::build_via("GND", 1, 1.0, 1.0, 0.3, 0.6);
                 via.id = Some(kiapi::common::types::Kiid { value: VIA.into() });
+                let asked =
+                    kiapi::common::commands::GetItems::decode(command.value.as_slice()).unwrap();
+                let wanted = kiapi::common::types::KiCadObjectType::KotPcbVia as i32;
                 Some(pack_any(
                     &kiapi::common::commands::GetItemsResponse {
                         header: None,
                         status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                        items: vec![pack_any(&via, "kiapi.board.types.Via")],
+                        items: (asked.types.contains(&wanted))
+                            .then(|| pack_any(&via, "kiapi.board.types.Via"))
+                            .into_iter()
+                            .collect(),
                     },
                     "kiapi.common.commands.GetItemsResponse",
                 ))
@@ -113,7 +119,7 @@ fn kicad(
                     "kiapi.common.commands.SavedDocumentResponse",
                 ))
             } else {
-                None
+                crate::tools::pcb_board::board_mock::copper_check_reads(command)
             }
         },
     )
@@ -178,12 +184,13 @@ async fn a_busy_kicad_blocks_via_writes_before_any_change_and_is_reported_after(
             1,
             ApiStatusCode::AsBusy,
         ),
-        // The second read is the one inside the commit (#2154).
-        ("move on the readback", "move_via", 3, ApiStatusCode::AsBusy),
+        // Six reads before the commit, four of them the copper check's (#2210),
+        // and one inside it (#2154).
+        ("move on the readback", "move_via", 8, ApiStatusCode::AsBusy),
         (
             "move on the readback",
             "move_via",
-            3,
+            8,
             ApiStatusCode::AsNotReady,
         ),
         // Any other answer is not a busy editor: it stays reported, which

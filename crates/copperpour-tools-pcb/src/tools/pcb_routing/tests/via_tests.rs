@@ -1,5 +1,7 @@
 use super::*;
-use crate::tools::pcb_board::board_mock::{ItemStore, ctx_talking_to, spawn_kicad_holding_items};
+use crate::tools::pcb_board::board_mock::{
+    ItemStore, copper_check_reads, ctx_talking_to, spawn_kicad_holding_items,
+};
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use std::sync::{Arc, Mutex};
@@ -54,7 +56,7 @@ async fn add_via_reports_the_net_kicad_stored() {
         vec!["", "GND", "LED_D1"],
         store.clone(),
         led_trace_right_of_ten,
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
 
     let result = handle_add_via(
@@ -86,7 +88,7 @@ async fn add_via_with_matching_net_at_wrong_position_is_uncertain() {
             settled.position = Some(copperpour_ipc::builders::vec2(3.0, 4.0));
             *item = copperpour_ipc::builders::pack_any(&settled, "kiapi.board.types.Via");
         },
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
     let result = handle_add_via(
         &json!({ "board": board, "net_name": "GND", "x": 1.0, "y": 2.0 }),
@@ -118,7 +120,7 @@ async fn an_added_via_read_back_without_a_net_field_is_uncertain() {
             settled.net = None;
             *item = copperpour_ipc::builders::pack_any(&settled, "kiapi.board.types.Via");
         },
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
     let result = handle_add_via(
         &json!({ "board": board, "net_name": "", "x": 1.0, "y": 2.0 }),
@@ -142,7 +144,7 @@ async fn add_via_refuses_and_removes_a_via_kicad_put_on_another_net() {
         vec!["", "GND", "LED_D1"],
         store.clone(),
         led_trace_right_of_ten,
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
 
     let result = handle_add_via(
@@ -356,7 +358,7 @@ async fn move_via_moves_a_via_and_reads_back_its_position() {
         vec![],
         store.clone(),
         led_trace_right_of_ten,
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
 
     let result = handle_move_via(
@@ -394,7 +396,7 @@ async fn moved_via_at_destination_without_net_is_uncertain() {
             settled.net = None;
             *item = copperpour_ipc::builders::pack_any(&settled, "kiapi.board.types.Via");
         },
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
     let result = handle_move_via(
         &json!({ "board": board, "uuid": "v-1", "x": 5.0, "y": 6.0 }),
@@ -425,7 +427,7 @@ async fn move_via_moves_back_a_via_kicad_put_on_another_net() {
         vec![],
         store.clone(),
         led_trace_right_of_ten,
-        |_, _| None,
+        |command, _| copper_check_reads(command),
     );
 
     let result = handle_move_via(
@@ -474,7 +476,7 @@ async fn a_via_a_stitching_area_generated_is_neither_moved_nor_deleted() {
                     "kiapi.common.commands.SavedDocumentResponse",
                 ));
             }
-            kicad_version(command, 11)
+            kicad_version(command, 11).or_else(|| copper_check_reads(command))
         },
     );
     let ctx = ctx_talking_to(server.address().to_string());

@@ -356,8 +356,13 @@ fn run_check(
                     refusal,
                     |_, name| name.to_string(),
                 );
+                let what = match operation {
+                    "add_via" | "move_via" => "via",
+                    "plan_bga_fanout" => "fanout",
+                    _ => "track",
+                };
                 Ok(Err(crate::tools::pcb_board::preflight_refusal_result(
-                    "track",
+                    what,
                     refusal,
                     Some(kind),
                 )))
@@ -369,7 +374,7 @@ fn run_check(
 
 /// A track as the copper check tests it: what KiCad is sent, rounded to the
 /// nanometre as `build_track` rounds it.
-fn planned_track(
+pub(crate) fn planned_track(
     item: &str,
     (x1, y1, x2, y2): (f64, f64, f64, f64),
     width_mm: f64,
@@ -387,11 +392,11 @@ fn planned_track(
     )
 }
 
-/// The refusal for planned tracks that touch copper of another net or a pad
-/// with no net, `None` when they touch none. A via, track or arc with no net is
-/// not refused: a track may end on it. Nothing was sent to KiCad but reads
-/// (#2154, #2197).
-fn other_net_refusal(
+/// The refusal for `planned` copper that touches copper of another net or a pad
+/// with no net, `None` when it touches none. A via, track or arc with no net is
+/// not refused: new copper may join it. Nothing was sent to KiCad but reads
+/// (#2154, #2197, #2210).
+pub(crate) fn other_net_refusal(
     c: &copperpour_ipc::client::KiCadIpcClient,
     document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
     operation: &str,
@@ -406,15 +411,15 @@ fn other_net_refusal(
     }
     let mut message = format!(
         "{operation} refused: {}. Nothing was written. Copper of two nets that touch is one \
-         short, and KiCad can hide it by moving one of them to the other's net. Draw a path \
-         clear of that copper, or remove it first.",
+         short, and KiCad can hide it by moving one of them to the other's net. Keep clear of \
+         that copper, or remove it first.",
         listed_reasons(&check.conflict_reasons())
     );
     if check.touches_no_net() {
         message.push_str(
-            " A pad with no net is shorted too: to connect it, give it the track's net first \
-             with set_pad_net, or draw the track with apply_copper and allow_copper_conflicts: \
-             true, which leaves the short until the pad has that net.",
+            " A pad with no net is shorted too: to connect it, give it the new copper's net \
+             first with set_pad_net, or write the copper with apply_copper and \
+             allow_copper_conflicts: true, which leaves the short until the pad has that net.",
         );
     }
     Ok(Some(conflicts_result(operation, message, &check)))

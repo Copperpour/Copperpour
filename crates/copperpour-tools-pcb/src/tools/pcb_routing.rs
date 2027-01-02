@@ -55,7 +55,10 @@ mod vias;
 
 pub(crate) use netclasses::wildcard_matches;
 pub(crate) use routing_copy::copy_on_open_board;
-pub(crate) use traces::{NEW_COPPER_UNDONE, conflicts_result, listed_reasons, written};
+pub(crate) use traces::{
+    NEW_COPPER_UNDONE, conflicts_result, listed_reasons, other_net_refusal, planned_track, written,
+};
+pub(crate) use vias::planned_via;
 
 use netclasses::{
     handle_assign_net_to_class, handle_create_netclass, handle_delete_netclass,
@@ -169,6 +172,9 @@ pub fn tools() -> Vec<ToolDef> {
             "add_via",
             zone_refill_remedy!(routing
                 "Add a through-hole via at a given position and assign it to a net via KiCad IPC. \
+                 A via that would touch copper of another net is refused as plan_blocked before \
+                 writing, and so is one on a net that would touch a pad with no net; a via, track \
+                 or arc with no net is not refused. \
                  The via is read back and the response reports the net KiCad actually stored. KiCad \
                  gives connected copper one net: if it stores the via, or any track, arc or via it \
                  joins, on another net, the via is removed, the rest is put back and the call fails \
@@ -261,10 +267,11 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "move_via",
             "Move one via, identified by its UUID, to a new position via KiCAD IPC, keeping its \
-             net, drill, size and layers. The result is read back. KiCad gives connected \
-             copper one net: if it stores the via, or any track, arc or via it joins, on another \
-             net, all of it is put back and the call fails with plan_blocked naming each, or \
-             ipc_outcome_unknown when that is not confirmed.",
+             net, drill, size and layers. Contact with copper of another net or a pad with no \
+             net is refused before the move, as add_via does. The result is read back. KiCad \
+             gives connected copper one net: if it stores the via, or any track, arc or via it \
+             joins, on another net, all of it is put back and the call fails with plan_blocked \
+             naming each, or ipc_outcome_unknown when that is not confirmed.",
             json!({
                 "type": "object",
                 "properties": {

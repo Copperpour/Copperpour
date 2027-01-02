@@ -697,6 +697,54 @@ pub mod board_mock {
         )
     }
 
+    /// KiCad's answers to the copper check's other reads, beside `GetItems`, on a
+    /// two-layer board: every via has copper on both layers, and every footprint
+    /// lies far from the planned copper. `None` for any other command.
+    pub fn copper_check_reads(command: &prost_types::Any) -> Option<prost_types::Any> {
+        use copperpour_ipc::builders::pack_any;
+        use kiapi::board::commands;
+        use prost::Message;
+        let url = command.type_url.as_str();
+        if url.ends_with("GetBoardEnabledLayers") {
+            use kiapi::board::types::BoardLayer;
+            return Some(pack_any(
+                &commands::BoardEnabledLayersResponse {
+                    copper_layer_count: 2,
+                    layers: vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32],
+                },
+                "kiapi.board.commands.BoardEnabledLayersResponse",
+            ));
+        }
+        if url.ends_with("GetBoundingBox") {
+            return Some(kicad_bounding_boxes(command, |_| {
+                (-999.0, -999.0, 1.0, 1.0)
+            }));
+        }
+        if url.ends_with("CheckPadstackPresenceOnLayers") {
+            let asked =
+                commands::CheckPadstackPresenceOnLayers::decode(command.value.as_slice()).unwrap();
+            let entries = asked
+                .items
+                .iter()
+                .flat_map(|item| {
+                    asked
+                        .layers
+                        .iter()
+                        .map(|&layer| commands::PadstackPresenceEntry {
+                            item: Some(item.clone()),
+                            layer,
+                            presence: commands::PadstackPresence::PspPresent as i32,
+                        })
+                })
+                .collect();
+            return Some(pack_any(
+                &commands::PadstackPresenceResponse { entries },
+                "kiapi.board.commands.PadstackPresenceResponse",
+            ));
+        }
+        None
+    }
+
     /// One item as `GetItems` lists it: a message of the type KiCad answers `kind` with, carrying
     /// only its KIID.
     pub fn listed_item(

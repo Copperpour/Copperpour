@@ -11,10 +11,12 @@ use prost::Message;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-/// A GND via, a GND track, a track with no net, and the VCC via `move_via`
-/// moves. [`board_items`] also has N1, whose one pad has no net.
+/// A GND via, a GND track, one on B.Cu, a track with no net, and the VCC via `move_via`
+/// moves. [`board_items`] also has N1, whose pads have no net, the second where
+/// `plan_bga_fanout` puts the via of pad B2 of U2.
 const OTHER_VIA: &str = "other-via";
 const OTHER_TRACK: &str = "other-track";
+const BACK_TRACK: &str = "back-track";
 const NO_NET_TRACK: &str = "no-net-track";
 const MOVED_VIA: &str = "moved-via";
 
@@ -26,7 +28,8 @@ fn via(id: &str, net: &str, code: i32, x: f64) -> prost_types::Any {
 
 /// A track along y = 80 from `x`, 5 mm long.
 fn track(id: &str, net: &str, code: i32, x: f64) -> prost_types::Any {
-    let mut track = build_track(net, code, "F.Cu", 0.2, x, 80.0, x + 5.0, 80.0);
+    let layer = if id == BACK_TRACK { "B.Cu" } else { "F.Cu" };
+    let mut track = build_track(net, code, layer, 0.2, x, 80.0, x + 5.0, 80.0);
     track.id = Some(Kiid { value: id.into() });
     pack_any(&track, "kiapi.board.types.Track")
 }
@@ -36,9 +39,15 @@ fn board_items() -> Vec<prost_types::Any> {
     items.extend([
         via(OTHER_VIA, "GND", 2, 70.0),
         track(OTHER_TRACK, "GND", 2, 80.0),
+        track(BACK_TRACK, "GND", 2, 90.0),
         track(NO_NET_TRACK, "", 0, 50.0),
         via(MOVED_VIA, "VCC", 1, 60.0),
-        footprint_on(None, "N1", (30.0, 80.0), &[("1", 30.0, 80.0)]),
+        footprint_on(
+            None,
+            "N1",
+            (30.0, 80.0),
+            &[("1", 30.0, 80.0), ("2", 44.289, 18.089)],
+        ),
     ]);
     items
 }
@@ -59,6 +68,16 @@ fn move_to_vcc(store: &mut ItemStore, ids: &[&str]) {
             *item = pack_any(&track, "kiapi.board.types.Track");
         }
     }
+}
+
+/// A saved board with U2, a BGA whose only pad on a net, VCC, is B2.
+fn board_text() -> String {
+    let text = include_str!(
+        "../../../../../copperpour-sexp/tests/fixtures/placement/placement_fixture.kicad_pcb"
+    );
+    let b2 = text.find("(pad \"B2\"").unwrap();
+    let size = b2 + text[b2..].find("(size").unwrap();
+    format!("{}(net \"VCC\") {}", &text[..size], &text[size..])
 }
 
 /// `tool` on a board of [`board_items`] where KiCad moves `moved` to VCC at
@@ -85,7 +104,7 @@ async fn call_answering(
 ) -> (bool, Value, Vec<prost_types::Any>, usize) {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("target.kicad_pcb");
-    std::fs::write(&board, "(kicad_pcb (version 20260206))").unwrap();
+    std::fs::write(&board, board_text()).unwrap();
     let store = Arc::new(Mutex::new(ItemStore {
         items: board_items(),
         ..Default::default()
@@ -368,4 +387,51 @@ async fn a_track_onto_a_pad_with_no_net_is_refused_before_writing() {
         body["error"]["reasons"],
         json!(["track (track on no net) touches track other-track (GND) on F.Cu"])
     );
+}
+
+/// As for a track, for the via and fan-out tools (#2210): what would short is
+/// refused before KiCad is sent anything, and what may join is written.
+#[tokio::test]
+async fn a_via_that_would_short_is_refused_before_writing() {
+    let add = |net: &str, x: f64| {
+        let arguments = json!({ "net_name": net, "x": x, "y": 80.0 });
+        ("add_via", arguments)
+    };
+    let shift = |x: f64| ("move_via", json!({ "uuid": MOVED_VIA, "x": x, "y": 80.0 }));
+    let fanout = (
+        "plan_bga_fanout",
+        json!({ "reference": "U2", "apply": true }),
+    );
+    let onto_pad = "via (via on VCC) touches N1 pad 1 (no net) on F.Cu";
+    let onto_track = "via (via on VCC) touches track other-track (GND) on F.Cu";
+    let onto_back = "via (via on VCC) touches track back-track (GND) on B.Cu";
+    for ((tool, arguments), reasons) in [
+        (add("VCC", 30.0), json!([onto_pad])),
+        (add("VCC", 82.0), json!([onto_track])),
+        (add("VCC", 92.0), json!([onto_back])),
+        (shift(30.0), json!([onto_pad])),
+        (shift(82.0), json!([onto_track])),
+        (
+            fanout,
+            json!([
+                "stub of pad B2 (track on VCC) touches N1 pad 2 (no net) on F.Cu",
+                "via of pad B2 (via on VCC) touches N1 pad 2 (no net) on F.Cu",
+            ]),
+        ),
+    ] {
+        let (is_error, body, held, creates) = call(tool, arguments, &[], 0).await;
+
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{tool}: {body}");
+        assert_eq!(body["error"]["reasons"], reasons, "{tool}");
+        let message = body["message"].as_str().unwrap();
+        let no_net = reasons[0].as_str().unwrap().contains("(no net)");
+        assert_eq!(message.contains("set_pad_net"), no_net, "{tool}: {message}");
+        assert_eq!((held, creates), (board_items(), 0), "{tool}");
+    }
+
+    for (tool, arguments) in [add("VCC", 52.0), add("", 30.0), shift(52.0)] {
+        let (is_error, body, ..) = call(tool, arguments, &[], 0).await;
+        assert!(!is_error, "{tool}: {body}");
+    }
 }

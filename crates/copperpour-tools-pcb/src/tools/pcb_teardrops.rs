@@ -1635,7 +1635,9 @@ mod tests {
     #[tokio::test]
     async fn a_lost_teardrop_begin_is_reported_but_the_blocked_via_move_is_not() {
         use crate::test_support::{RecordingCaptureSink, served_call};
-        use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
+        use crate::tools::pcb_board::board_mock::{
+            copper_check_reads, spawn_kicad_holding_board_with_reply_override,
+        };
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("teardrops_kicad10.kicad_pcb");
         std::fs::write(&board, BOARD).unwrap();
@@ -1648,7 +1650,8 @@ mod tests {
                 if command.type_url.ends_with("GetOpenDocuments") {
                     return None;
                 }
-                let message = answer(&mut state.lock().unwrap(), command);
+                let message = answer(&mut state.lock().unwrap(), command)
+                    .or_else(|| copper_check_reads(command));
                 Some(kiapi::common::ApiResponse {
                     status: (!command.type_url.ends_with("BeginCommit")).then_some(
                         kiapi::common::ApiResponseStatus {

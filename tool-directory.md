@@ -1460,6 +1460,7 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `add_via`
 Add a through-hole via at a position and assign it to a net via IPC.
+Before writing, tests the via against the live board's copper as `route_trace` does: contact with a pad, via, track or arc of another net, or with a pad with no net (unless the via has none either), is refused as `plan_blocked` with each conflict and its `copper_check`; a via, track or arc with no net is not refused, and can take the via's net.
 Reads the via back and reports the net KiCad stored.
 If KiCad stores the via, or any track, arc or via it joins, on another net, the via is removed, the rest is put back in a second commit and the call fails with `plan_blocked` naming each; an undoing it cannot confirm gives `ipc_outcome_unknown`.
 Reports `zone_refill` guidance after success.
@@ -1487,6 +1488,7 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `move_via`
 Move one via by UUID via KiCad IPC, keeping its net, drill, size and layers.
+Refuses contact with copper of another net or a pad with no net at the new position before the move, as `add_via` does.
 Busy or not ready before the move gives `plan_blocked`.
 If readback cannot verify an acknowledged move, `ipc_outcome_unknown` names the via and is captured when issue reporting is enabled.
 If KiCad stores the via, or any track, arc or via it joins, on another net, all of it is put back in a second commit and the call fails with `plan_blocked` naming each; a put-back it cannot confirm gives `ipc_outcome_unknown`.
@@ -1998,6 +2000,7 @@ Refused (`conflict`) while KiCad has the board open.
 #### `plan_bga_fanout`
 Plan a BGA fanout with the pitch detected from the pad grid: dogbone or inline vias for inner pads, stub traces, conservative via sizes.
 Apply uses a KiCad undo commit over live IPC and returns structured IPC errors with recovery guidance.
+Before writing, apply tests each stub and via against the live board's copper as `route_trace` does and refuses the whole fanout (`plan_blocked`, with `copper_check`) for contact with copper of another net or, on a net, with a pad with no net; the plan alone is not tested.
 If KiCad stores any of it, or any other track, arc or via, on another net, the whole fanout is removed, the rest is put back in a second commit and the call fails with `plan_blocked` naming each; an undoing it cannot confirm gives `ipc_outcome_unknown`, and the fanout can still be on the board.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 

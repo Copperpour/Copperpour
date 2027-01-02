@@ -859,7 +859,7 @@ impl KiCadIpcClient {
     }
 
     /// The via carrying `uuid` on one exact open board, as KiCad's message.
-    fn find_via_in(
+    pub fn find_via_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
         uuid: &str,
