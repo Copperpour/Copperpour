@@ -731,8 +731,16 @@ struct Pad {
     /// the land's offset. A track starts here.
     land_center: P,
     bbox: BBox,
+    /// Whether `outline` only encloses the land. Read from a saved board only.
+    enclosed: bool,
+    /// Whether it has its land on each of `layers`, as a via's `flash`. Read
+    /// from a saved board only.
+    flash: Vec<(String, Flash)>,
     /// Radius of its drill, plated or not.
     hole_r: Option<f64>,
+    /// Half the narrower side of its drill, less than `hole_r` for a slot. Read
+    /// from a saved board only.
+    slot_r: Option<f64>,
     /// A pad whose land differs by layer is one entry per land; its entries
     /// share this id and are one conductor through the hole.
     stack: Option<usize>,
@@ -745,6 +753,14 @@ impl Pad {
 
     fn on(&self, layer: &str) -> bool {
         self.layers.iter().any(|l| l == layer)
+    }
+
+    /// Whether it has its land on `layer`; `Yes` where that was not read.
+    fn flash_on(&self, layer: &str) -> Flash {
+        let mut flash = self.flash.iter();
+        flash
+            .find(|(l, _)| l == layer)
+            .map_or(Flash::Yes, |(_, flash)| *flash)
     }
 
     /// Whether `other` is an entry of the same pad.
@@ -1252,31 +1268,38 @@ fn polyline_arc_sag(line: &kiapi::common::types::PolyLine) -> Option<Option<f64>
     Some(most)
 }
 
+fn parse_board(content: &str) -> anyhow::Result<SexpNode> {
+    parse_sexp(content).map_err(|error| anyhow::anyhow!("board S-expression is malformed: {error}"))
+}
+
 fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
-    let tree = parse_sexp(content)
-        .map_err(|error| anyhow::anyhow!("board S-expression is malformed: {error}"))?;
+    tree_model(&parse_board(content)?, net)
+}
+
+/// [`saved_model`] of a board already parsed.
+fn tree_model(tree: &SexpNode, net: &str) -> anyhow::Result<Model> {
     anyhow::ensure!(
         tree.head() == Some("kicad_pcb"),
         "saved file is not a kicad_pcb document"
     );
-    let table = net_table(&tree);
+    let table = net_table(tree);
     let mut model = Model::default();
-    let stack = copperpour_sexp::layers::layers(&tree);
+    let stack = copperpour_sexp::layers::layers(tree);
     model.copper = copperpour_sexp::layers::copper(&stack)
         .into_iter()
         .map(|l| l.name.clone())
         .collect();
     model.copper.sort_by_key(|l| copper_rank(l));
-    model.nets = copperpour_sexp::net::collect_net_keys(&tree)
+    model.nets = copperpour_sexp::net::collect_net_keys(tree)
         .into_iter()
         .collect();
 
-    let footprint_frame = copperpour_sexp::board::footprint_zones_in_footprint_frame(&tree);
-    for fp in copperpour_sexp::board::footprints(&tree) {
+    let footprint_frame = copperpour_sexp::board::footprint_zones_in_footprint_frame(tree);
+    for fp in copperpour_sexp::board::footprints(tree) {
         read_saved_footprint(&mut model, fp, &table, net, footprint_frame);
     }
 
-    let tracks = copperpour_sexp::board::tracks(&tree);
+    let tracks = copperpour_sexp::board::tracks(tree);
     for _ in 0..tracks.skipped {
         model.skip("track");
     }
@@ -1661,6 +1684,7 @@ fn read_saved_footprint(
             model.skip("pad");
             continue;
         }
+        let enclosed = !reasons.is_empty();
         for reason in reasons {
             model.approximate(reason);
         }
@@ -1679,6 +1703,12 @@ fn read_saved_footprint(
             reference: reference.clone(),
             number,
             net: item_net(pad, table),
+            enclosed,
+            flash: layers
+                .iter()
+                .cloned()
+                .zip(saved_flash(pad, &layers))
+                .collect(),
             center,
             layers,
             outline: Vec::new(),
@@ -1686,6 +1716,15 @@ fn read_saved_footprint(
             land_center: center,
             bbox: BBox::of([center]).expect("point"),
             hole_r: hole_r.map(|d| d / 2.0),
+            slot_r: pad
+                .find("drill")
+                .and_then(SexpNode::children)
+                .and_then(|drill| {
+                    let sides = drill.iter().skip(1);
+                    let sides = sides.filter_map(|side| side.as_str()?.parse::<f64>().ok());
+                    sides.reduce(f64::min)
+                })
+                .map(|d| d / 2.0),
             stack: None,
         };
         model.push_pad(base, angle, &lands, &[], land_of);
@@ -1862,6 +1901,25 @@ enum Outline<'a> {
     Unplaced,
 }
 
+/// What an answer calls `zone`: its name, or its UUID.
+fn zone_label(zone: &SexpNode) -> String {
+    zone.find_str("name")
+        .filter(|name| !name.is_empty())
+        .or_else(|| zone.find_str("uuid"))
+        .unwrap_or("unnamed zone")
+        .to_string()
+}
+
+/// Whether `zone` was filled when it was saved, if only with nothing.
+fn zone_filled(zone: &SexpNode) -> bool {
+    zone.find("filled_polygon").is_some()
+        || zone
+            .find("fill")
+            .and_then(|fill| fill.get(1))
+            .and_then(SexpNode::as_str)
+            == Some("yes")
+}
+
 fn read_saved_zone(
     model: &mut Model,
     zone: &SexpNode,
@@ -1915,24 +1973,13 @@ fn read_saved_zone(
     if item_net(zone, table).as_deref() != Some(net) {
         return;
     }
-    let label = zone
-        .find_str("name")
-        .filter(|n| !n.is_empty())
-        .or_else(|| zone.find_str("uuid"))
-        .unwrap_or("unnamed zone")
-        .to_string();
+    let label = zone_label(zone);
     model.net_zones.push(label.clone());
-    let filled_polygons = zone.find_all("filled_polygon");
-    let fill_yes = zone
-        .find("fill")
-        .and_then(|f| f.get(1))
-        .and_then(SexpNode::as_str)
-        == Some("yes");
-    if filled_polygons.is_empty() && !fill_yes {
+    if !zone_filled(zone) {
         model.unfilled_zones.push(label);
         return;
     }
-    for filled in filled_polygons {
+    for filled in zone.find_all("filled_polygon") {
         let parsed = (|| {
             let layer = filled.find_str("layer")?.to_string();
             let ring = pts_ring(filled.find("pts")?)?;
@@ -2107,11 +2154,14 @@ fn live_pad(
             .filter(|n| !n.is_empty()),
         center,
         layers,
+        enclosed: false,
+        flash: Vec::new(),
         outline: Vec::new(),
         contact: Vec::new(),
         land_center: center,
         bbox: BBox::of([center]).expect("point"),
         hole_r,
+        slot_r: None,
         stack: None,
     };
     let id = pad
@@ -2745,6 +2795,15 @@ impl Rules {
     /// default is substituted. Denied reads return `file_not_found`.
     fn load(board_path: &Path) -> anyhow::Result<Result<Self, CallToolResult>> {
         let project = board_path.with_extension("kicad_pro");
+        Ok(
+            super::read_optional_file_or_refusal(&project, "Cannot read project file")?
+                .and_then(|text| Self::parse(project, text.as_deref())),
+        )
+    }
+
+    /// What [`Self::load`] makes of the text of `project`, `None` when there
+    /// is no such file.
+    fn parse(project: PathBuf, text: Option<&str>) -> Result<Self, CallToolResult> {
         let mut rules = Rules {
             source: board_source::FROM_PROJECT_FILE,
             project: project.clone(),
@@ -2761,21 +2820,16 @@ impl Rules {
             copper_edge_clearance: DEFAULT_COPPER_EDGE_CLEARANCE,
             max_error: DEFAULT_MAX_ERROR,
         };
-        let text = match super::read_optional_file_or_refusal(&project, "Cannot read project file")?
-        {
-            Ok(Some(text)) => text,
-            Ok(None) => {
-                rules.source = "kicad_defaults";
-                return Ok(Ok(rules));
-            }
-            Err(refusal) => return Ok(Err(refusal)),
+        let Some(text) = text else {
+            rules.source = "kicad_defaults";
+            return Ok(rules);
         };
-        let settings: Value = match serde_json::from_str(&text) {
+        let settings: Value = match serde_json::from_str(text) {
             Ok(settings @ Value::Object(_)) => settings,
             // JSON, but not a project: no rule in it can be found, and none
             // is defaulted while the source says project_file.
             Ok(_) => {
-                return Ok(Err(CallToolResult::error_kind(
+                return Err(CallToolResult::error_kind(
                     ToolErrorKind::MalformedFile {
                         path: project.display().to_string(),
                         reason: "not_a_project: the JSON root is not an object".to_string(),
@@ -2786,10 +2840,10 @@ impl Rules {
                          substituted.",
                         project.display()
                     ),
-                )));
+                ));
             }
             Err(error) => {
-                return Ok(Err(CallToolResult::error_kind(
+                return Err(CallToolResult::error_kind(
                     ToolErrorKind::MalformedFile {
                         path: project.display().to_string(),
                         reason: format!("malformed_json: {error}"),
@@ -2799,7 +2853,7 @@ impl Rules {
                          are unknown and no default was substituted.",
                         project.display()
                     ),
-                )));
+                ));
             }
         };
         // KiCad's `net_settings.cpp` (`getInPcbUnits`) skips a netclass value
@@ -2874,7 +2928,7 @@ impl Rules {
                 rules.assignments.insert(net.clone(), names);
             }
         }
-        Ok(Ok(rules))
+        Ok(rules)
     }
 
     fn resolve(&self, net: Option<&str>) -> Resolved {
@@ -4284,6 +4338,11 @@ fn plan(
 #[path = "pcb_edge_stitching.rs"]
 mod edge_stitching;
 pub(crate) use edge_stitching::tool as edge_stitching_tool;
+
+// So does `audit_reference_planes` (#2102).
+#[path = "pcb_reference_planes.rs"]
+mod reference_planes;
+pub(crate) use reference_planes::tool as reference_planes_tool;
 
 #[cfg(test)]
 #[path = "pcb_zone_stitching_tests.rs"]

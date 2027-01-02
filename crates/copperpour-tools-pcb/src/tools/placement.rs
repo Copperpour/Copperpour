@@ -64,6 +64,8 @@ mod repeat_layout_tests;
 mod supply_pin_tests;
 mod supply_pins;
 
+pub(super) use repeat_layout::convex_hull;
+
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;

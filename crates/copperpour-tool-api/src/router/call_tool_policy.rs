@@ -232,6 +232,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "apply_specctra_ses",
     "apply_template",
     "assign_net_to_class",
+    "audit_reference_planes",
     "auto_place_from_schematic",
     "autoplace_schematic_fields",
     "batch_add_bus",

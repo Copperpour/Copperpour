@@ -2316,7 +2316,7 @@ Omitting both identifiers returns `invalid_argument`.
 ## Verification
 
 ### `verification` · 8 tools
-**Purpose:** DRC, its violations, exclusions and checks' severities, net lengths, clearance checks. ERC lives in `sch_export` (`run_erc`), and design rules in `pcb_rules`.
+**Purpose:** DRC, its violations, exclusions and checks' severities, net lengths, reference planes, clearance checks. ERC lives in `sch_export` (`run_erc`), and design rules in `pcb_rules`.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/verification.rs`](crates/copperpour-tools-pcb/src/tools/verification.rs)
 
 #### `run_drc`
@@ -2354,6 +2354,16 @@ Remove one DRC exclusion from the board's `.kicad_pro`, passed as `list_drc_excl
 A fresh kicad-cli DRC then has to exclude no finding that only this exclusion explains, or the result is `mutation_outcome_uncertain`.
 `still_excluded_findings` lists the findings on the same items that another exclusion or a custom rule can explain.
 Needs KiCad 11's kicad-cli and a board saved by KiCad 11, and refuses while KiCad holds the board or the project.
+
+#### `audit_reference_planes`
+Report where the tracks and arcs of the nets in `nets` and `netclasses` run over a split or void in the plane of `reference_net` beside them: net, both layers, `start`, `end` and `length_mm`, the longest 200 listed (`truncated`).
+A reference layer is a copper layer directly above or below the trace's in the saved stackup that holds a zone of `reference_net`; each is audited on its own, over the trace's whole width.
+The fill measured is the one kicad-cli gives a copy of the saved board, so the project is not written.
+The antipads of the trace's own vias and pads, and of its pair partner's, are no findings; `layers` gives their length as `own_antipad_mm`.
+`status` is `clear` only when nothing is interrupted and `coverage.not_measured` is empty: it names a missing or mismatched stackup, a layer with no reference plane beside it, a zone saved unfilled, a saved fill the refill does not confirm, a zone inside a footprint under a trace (kicad-cli refills none), a net with no traces or with zones or graphic shapes, and tracks or arcs that do not read.
+Only zone fill counts as return copper; whether the zone itself is connected, and stitching at layer changes, are not checked.
+Part of an antipad can be a finding around a custom or chamfered pad, and where a `.kicad_dru` rule or a pad's own clearance enlarges it.
+Unknown nets and classes are refused as `invalid_argument`, a missing kicad-cli as `plan_blocked`, and a board kicad-cli cannot load as `malformed_file`.
 
 #### `list_net_lengths`
 Report the routed length of named nets (`length_mm`) as KiCad's DRC measures it for a `length` rule, the skew of each differential pair among them (`skew_mm`, positive less negative) and the spread of named groups (`spread_mm`, longest less shortest).
