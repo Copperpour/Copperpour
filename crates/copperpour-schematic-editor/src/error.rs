@@ -23,10 +23,17 @@ pub enum Error {
     #[error("readback mismatch: '{0}' was replaced but did not read back as written")]
     ReadbackMismatch(PathBuf),
 
-    #[error("KiCad editor lock blocks write to '{path}': {lock_path}")]
+    #[error(
+        "{} blocks write to '{path}'",
+        match .lock_path {
+            Some(lock) => format!("KiCad editor lock {}", lock.display()),
+            None => "KiCad's API server".to_owned(),
+        }
+    )]
     KiCadEditorLocked {
         path: PathBuf,
-        lock_path: PathBuf,
+        /// `None` when KiCad's API server is the evidence, not a lock file.
+        lock_path: Option<PathBuf>,
         /// Why the lock path could not be inspected, when it could not.
         inspection_error: Option<String>,
     },

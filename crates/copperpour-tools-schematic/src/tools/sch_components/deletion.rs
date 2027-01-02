@@ -531,9 +531,10 @@ pub(super) fn component_delete_commit_refusal(
     let reason = match error {
         SexpError::Conflict { .. } => "the schematic changed after deletion was planned",
         SexpError::ItemConflict { reason, .. } => reason,
-        SexpError::KiCadEditorLocked { .. } => {
-            "KiCad owns the schematic; use a live editor mutation or close the document"
-        }
+        // Without a lock file, KiCad's API server has its own `conflict`.
+        SexpError::KiCadEditorLocked {
+            lock_path: Some(_), ..
+        } => "KiCad owns the schematic; use a live editor mutation or close the document",
         _ => return None,
     };
     Some(ComponentDeleteTargetError::stale(path, reason).into_result())

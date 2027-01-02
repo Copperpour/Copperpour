@@ -1496,9 +1496,10 @@ fn connectivity_write_refusal(path: &Path, error: &SexpError) -> Option<CallTool
         SexpError::Conflict { .. } => {
             "the schematic changed after connectivity fixes were planned; reload and retry"
         }
-        SexpError::KiCadEditorLocked { .. } => {
-            "KiCad owns the schematic; use a live editor mutation or close the document"
-        }
+        // Without a lock file, KiCad's API server has its own `conflict`.
+        SexpError::KiCadEditorLocked {
+            lock_path: Some(_), ..
+        } => "KiCad owns the schematic; use a live editor mutation or close the document",
         _ => return None,
     };
     Some(stale_connectivity_target(
@@ -2024,6 +2025,13 @@ mod connectivity_edit_tests {
         };
         let result = connectivity_write_refusal(path, &error).unwrap();
         assert_eq!(extract_error_kind(&result).as_deref(), Some("stale_target"));
+        let open = |lock_path| SexpError::KiCadEditorLocked {
+            path: path.to_path_buf(),
+            lock_path,
+            inspection_error: None,
+        };
+        assert!(connectivity_write_refusal(path, &open(Some("lock".into()))).is_some());
+        assert!(connectivity_write_refusal(path, &open(None)).is_none());
     }
 }
 

@@ -4,7 +4,7 @@ use super::readback::{field_placements, wants_verbose};
 use super::{component_not_found_error, malformed_schematic_error};
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_row_filter::listed_rows;
-use crate::tools::{ToolContext, get_path, require_array, require_str};
+use crate::tools::{ToolContext, get_path, open_schematics, require_array, require_str};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::schematic::{
     extract_lib_pins_for_unit_and_body_style, extract_symbol_instances, find_lib_symbol,
@@ -183,7 +183,7 @@ pub(super) async fn handle_annotate_schematic(
             Err(refusal) => return Ok(refusal),
         },
     };
-    Ok(tokio::task::spawn_blocking(move || {
+    Ok(open_schematics::spawn_blocking_write(move || {
         if hierarchy {
             annotate_hierarchy(&sch_path, options)
         } else {

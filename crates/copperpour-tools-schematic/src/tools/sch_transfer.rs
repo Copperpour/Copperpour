@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 const OPERATION: &str = "move_schematic_objects_between_sheets";
 
 #[cfg(test)]
-mod shared_sheet_tests;
+pub(super) mod shared_sheet_tests;
 mod split;
 pub(super) use split::split_tool;
 
@@ -324,10 +324,22 @@ async fn transfer(
             return Ok(error);
         }
         for path in plan.instances.values().collect::<BTreeSet<_>>() {
-            if let Err(error) =
-                copperpour_sexp::writer::ensure_kicad_design_document_is_closed(path)
-            {
-                return Ok(blocked(operation, error));
+            match copperpour_sexp::writer::ensure_kicad_design_document_is_closed(path) {
+                Ok(()) => {}
+                // Without a lock file, KiCad's API server has its own `conflict`.
+                Err(copperpour_sexp::SexpError::KiCadEditorLocked {
+                    path,
+                    lock_path: None,
+                    inspection_error,
+                }) => {
+                    let locked = super::LockedDocument {
+                        path: &path,
+                        lock_path: None,
+                        inspection_error: inspection_error.as_deref(),
+                    };
+                    return Ok(super::schematic_editor_lock_refusal(operation, &locked));
+                }
+                Err(error) => return Ok(blocked(operation, error)),
             }
         }
         if let Some(board) = &plan.board
@@ -3211,7 +3223,7 @@ pub mod test_support {
 
         (script, old_net)
     }
-    #[cfg(all(unix, feature = "test-support"))]
+    #[cfg(unix)]
     pub fn host_fixture(
         control: Option<&tempfile::TempDir>,
     ) -> (tempfile::TempDir, PathBuf, Value, Option<PathBuf>) {

@@ -957,7 +957,7 @@ mod unwritten_schematic_refusal_tests {
         assert_eq!(
             kind(&SexpError::KiCadEditorLocked {
                 path: "a.kicad_sch".into(),
-                lock_path: "~a.kicad_sch.lck".into(),
+                lock_path: Some("~a.kicad_sch.lck".into()),
                 inspection_error: Some("denied".into()),
             }),
             conflict
@@ -965,7 +965,7 @@ mod unwritten_schematic_refusal_tests {
         assert_eq!(
             kind(&EditorError::KiCadEditorLocked {
                 path: "a.kicad_sch".into(),
-                lock_path: "~a.kicad_sch.lck".into(),
+                lock_path: Some("~a.kicad_sch.lck".into()),
                 inspection_error: None,
             }),
             conflict
@@ -1024,7 +1024,7 @@ mod unwritten_schematic_refusal_tests {
     fn a_refusal_shows_paths_without_the_verbatim_prefix() {
         let locked = SexpError::KiCadEditorLocked {
             path: r"\\?\C:\p\a.kicad_sch".into(),
-            lock_path: r"\\?\C:\p\~a.kicad_sch.lck".into(),
+            lock_path: Some(r"\\?\C:\p\~a.kicad_sch.lck".into()),
             inspection_error: None,
         };
         let changed = SexpError::TransactionConflict {
@@ -1050,7 +1050,7 @@ mod unwritten_schematic_refusal_tests {
         let message = |inspection_error: Option<&str>| {
             let error = SexpError::KiCadEditorLocked {
                 path: "a.kicad_sch".into(),
-                lock_path: "~a.kicad_sch.lck".into(),
+                lock_path: Some("~a.kicad_sch.lck".into()),
                 inspection_error: inspection_error.map(str::to_owned),
             };
             let result = unwritten_schematic_refusal("op", &error).unwrap();
@@ -1986,7 +1986,7 @@ pub(super) mod multi_endpoint_discovery_tests {
         }
 
         /// Nothing was sent to the report service, and the endpoints were
-        /// asked for their documents and never given a command that edits.
+        /// asked what they hold and never given a command that edits.
         pub(in crate::tools) fn assert_no_edit_or_send(&self) {
             assert_eq!(self.sent.load(std::sync::atomic::Ordering::SeqCst), 0);
             let commands = self.commands.lock().unwrap();
@@ -1995,7 +1995,9 @@ pub(super) mod multi_endpoint_discovery_tests {
                     .iter()
                     .any(|command| command.ends_with("GetOpenDocuments"))
                     && commands.iter().all(|command| {
-                        command.ends_with("Ping") || command.ends_with("GetOpenDocuments")
+                        ["Ping", "GetOpenDocuments", "GetSchematicHierarchy"]
+                            .iter()
+                            .any(|read| command.ends_with(read))
                     }),
                 "{commands:?}"
             );

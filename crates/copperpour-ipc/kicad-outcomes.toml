@@ -23,7 +23,6 @@ first two as well."""
 names = [
     "FocusOnItems",
     "GetDocumentModifiedState",
-    "GetSchematicHierarchy",
     "GetSchematicNetlist",
     "PlaceSymbolFromLibrary",
     "UpdateSchematicFromBoard",

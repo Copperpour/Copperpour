@@ -61,6 +61,12 @@ fn arguments(request: &Request) -> Value {
     })
 }
 
+/// A project folder and the arguments of a move alpha and beta share.
+pub(in crate::tools) fn shared_move() -> (tempfile::TempDir, Value) {
+    let (dir, request) = fixture("R2", "R20");
+    (dir, arguments(&request))
+}
+
 #[test]
 fn a_move_updates_the_records_and_board_of_each_project() {
     let (dir, request) = fixture("R2", "R20");

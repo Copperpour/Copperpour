@@ -665,6 +665,34 @@ automatically. If KiCad crashed, first confirm that no schematic editor owns the
 file; reopening and closing the project cleanly is the preferred way to resolve
 the lock. Remove a confirmed stale lock manually only as a last resort.
 
+## A schematic write is blocked by KiCad's API server
+
+KiCad 11's `kicad-cli api-server` opens a schematic without creating
+`~<name>.kicad_sch.lck`, and its next save would overwrite a change made to the file.
+Before it changes an existing `.kicad_sch` file, Copperpour therefore asks the KiCad it is
+connected to which sheets it has open, and refuses if the file is one of them. Save and
+close the schematic there, or stop that server, then retry. New files and files outside
+the open schematic are written as usual.
+
+If a running KiCad does not answer within 2 seconds, because it is busy or frozen,
+Copperpour can't tell which sheets it holds, and the version of the configured `kicad-cli`
+decides. With 10.99 or later, Copperpour refuses every change to an existing schematic,
+including files KiCad may not have open. Wait until KiCad is done, or close or restart it,
+then retry. With KiCad 10's, which always creates the lock file, or one that can't be run,
+the write goes ahead.
+
+If you have both versions installed, set `kicad_cli` to the one you work in. With KiCad
+11's, a KiCad 10 that does not answer is refused too. With KiCad 10's, a KiCad 11 that
+does not answer can still overwrite the change at its next save, so use it only while no
+KiCad 11 has the schematic open.
+
+Copperpour asks only the address in `ipc_address` or, if that is empty, in
+`KICAD_API_SOCKET`, which KiCad sets for plugins it starts. Without either, it asks every
+KiCad it finds in KiCad's default socket folder (`api.sock` and `api-<pid>.sock`). A
+server on any other socket (`kicad-cli api-server --socket`) is not detected, and a write
+is then not refused. Give Copperpour that address, or stop the server before editing.
+`copperpour transaction recover` checks the lock file only.
+
 ## Transaction recovery is blocked by divergent content
 
 Multi-file schematic changes persist a `.copperpour-transaction-<id>.json`

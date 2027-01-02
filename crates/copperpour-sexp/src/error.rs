@@ -96,20 +96,24 @@ pub enum SexpError {
     #[error("readback mismatch: {path} was replaced or removed but could not be verified")]
     ReadbackMismatch { path: PathBuf },
 
-    /// KiCad owns, or may still own, the design document through its sibling
-    /// lock.
+    /// KiCad owns, or may still own, the design document: its sibling lock
+    /// exists, or its API server holds the schematic.
     ///
     /// KiCad lock files identify only a username and hostname, so their
     /// presence cannot be distinguished reliably from a stale lock. Writers
     /// must fail closed and leave both the document and the lock untouched.
     #[error(
-        "KiCad editor lock blocks write to {}: {}",
-        crate::paths::display_path(.path),
-        crate::paths::display_path(.lock_path)
+        "{} blocks write to {}",
+        match .lock_path {
+            Some(lock) => format!("KiCad editor lock {}", crate::paths::display_path(lock)),
+            None => "KiCad's API server".to_owned(),
+        },
+        crate::paths::display_path(.path)
     )]
     KiCadEditorLocked {
         path: PathBuf,
-        lock_path: PathBuf,
+        /// `None` when KiCad's API server is the evidence, not a lock file.
+        lock_path: Option<PathBuf>,
         /// Inspection failures are retained so callers can distinguish an
         /// observed lock from a lock whose absence could not be established.
         inspection_error: Option<String>,

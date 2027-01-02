@@ -701,7 +701,7 @@ mod tests {
     fn an_unreadable_lock_keeps_its_inspection_error() {
         let mapped = map_sexp_error(copperpour_sexp::SexpError::KiCadEditorLocked {
             path: "a.kicad_sch".into(),
-            lock_path: "~a.kicad_sch.lck".into(),
+            lock_path: Some("~a.kicad_sch.lck".into()),
             inspection_error: Some("permission denied".into()),
         });
         assert!(
