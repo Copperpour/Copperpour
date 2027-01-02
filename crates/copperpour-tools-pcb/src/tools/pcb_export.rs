@@ -76,11 +76,11 @@ fn declared_layers(
 }
 
 /// Selects the layers to export from a saved board's source.
-type DefaultLayers = fn(&str) -> anyhow::Result<Vec<String>>;
+pub(super) type DefaultLayers = fn(&str) -> anyhow::Result<Vec<String>>;
 
-struct ResolvedLayers {
-    names: Vec<String>,
-    source: &'static str,
+pub(super) struct ResolvedLayers {
+    pub(super) names: Vec<String>,
+    pub(super) source: &'static str,
 }
 
 /// Resolve `layers` from `args`, falling back to `default` on the saved board
@@ -98,40 +98,55 @@ async fn resolve_export_layers(
     if layers.is_empty() && default.is_none() {
         return Ok(Err(invalid_arg("layers", "must name at least one layer")));
     }
+    Ok(match read_saved_board(input).await? {
+        Ok(source) => layers_of_board(layers, input.path, &source, default),
+        Err(refusal) => Err(refusal),
+    })
+}
+
+/// The saved board's source, or the refusal of a path or a file that gives none.
+pub(super) async fn read_saved_board(
+    input: &CliInput<'_>,
+) -> anyhow::Result<Result<String, CallToolResult>> {
     if let Some(refusal) = input.open_refusal()? {
         return Ok(Err(refusal));
     }
     let board = input.path;
-    let unreadable = |reason| malformed_file_refusal(board, "Cannot read board", reason);
-    let source = match tokio::fs::read_to_string(board).await {
-        Ok(source) => source,
+    match tokio::fs::read_to_string(board).await {
+        Ok(source) => Ok(Ok(source)),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            return Ok(Err(unreadable(error.to_string())));
+            Ok(Err(unreadable_board(board, error.to_string())))
         }
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read board {}", board.display()));
-        }
-    };
+        Err(error) => Err(error).with_context(|| format!("cannot read board {}", board.display())),
+    }
+}
+
+pub(super) fn unreadable_board(board: &Path, reason: String) -> CallToolResult {
+    malformed_file_refusal(board, "Cannot read board", reason)
+}
+
+/// `layers`, or without any those `default` selects from the board's `source`.
+pub(super) fn layers_of_board(
+    layers: Vec<String>,
+    board: &Path,
+    source: &str,
+    default: Option<DefaultLayers>,
+) -> Result<ResolvedLayers, CallToolResult> {
+    let unreadable = |error: anyhow::Error| unreadable_board(board, format!("{error:#}"));
     if let Some(default) = default.filter(|_| layers.is_empty()) {
-        return Ok(match default(&source) {
-            Ok(names) => Ok(ResolvedLayers {
-                names,
-                source: super::board_source::FROM_SAVED_BOARD,
-            }),
-            Err(error) => Err(unreadable(format!("{error:#}"))),
+        return Ok(ResolvedLayers {
+            names: default(source).map_err(unreadable)?,
+            source: super::board_source::FROM_SAVED_BOARD,
         });
     }
-    let table = match saved_layers(&source) {
-        Ok(table) => table,
-        Err(error) => return Ok(Err(unreadable(format!("{error:#}")))),
-    };
-    Ok(match skipped_layers_refusal(&layers, &table) {
+    let table = saved_layers(source).map_err(unreadable)?;
+    match skipped_layers_refusal(&layers, &table) {
         Some(refusal) => Err(refusal),
         None => Ok(ResolvedLayers {
             names: layers,
             source: super::board_source::FROM_ARGUMENT,
         }),
-    })
+    }
 }
 
 /// Attach provenance for a saved-board `kicad-cli` export with one output entry.
@@ -177,20 +192,30 @@ pub fn standard_gerber_layers(board_source: &str) -> anyhow::Result<Vec<String>>
 /// `--layers` order, so the silkscreen goes over the mask openings.
 const FRONT_VIEW: [&str; 4] = ["F.Cu", "F.Mask", "F.SilkS", "Edge.Cuts"];
 
+/// [`FRONT_VIEW`] of the other side.
+const BACK_VIEW: [&str; 4] = ["B.Cu", "B.Mask", "B.SilkS", "Edge.Cuts"];
+
 /// Default selection for a single-page PDF or SVG: the board seen from the
 /// front. `kicad-cli` needs at least one layer and has no "visible layers"
 /// option, and stacking every copper layer on one page is unreadable.
 pub(crate) fn front_view_layers(board_source: &str) -> anyhow::Result<Vec<String>> {
-    let declared = declared_layers(board_source, |layer| {
-        FRONT_VIEW.contains(&layer.name.as_str())
-    })?;
-    let layers = FRONT_VIEW
+    view_layers(board_source, FRONT_VIEW)
+}
+
+/// The board seen from the back, as [`front_view_layers`] is from the front.
+pub(super) fn back_view_layers(board_source: &str) -> anyhow::Result<Vec<String>> {
+    view_layers(board_source, BACK_VIEW)
+}
+
+fn view_layers(board_source: &str, view: [&str; 4]) -> anyhow::Result<Vec<String>> {
+    let declared = declared_layers(board_source, |_| true)?;
+    let layers = view
         .into_iter()
         .filter(|name| declared.iter().any(|layer| layer == name))
         .map(String::from)
         .collect::<Vec<_>>();
     if layers.is_empty() {
-        anyhow::bail!("board declares none of {}", FRONT_VIEW.join(", "));
+        anyhow::bail!("board declares none of {}", view.join(", "));
     }
     Ok(layers)
 }
@@ -299,6 +324,7 @@ pub fn tools() -> Vec<ToolDef> {
             }
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
+        super::board_render::tool(),
         tool!(
             "export_3d",
             "Export the saved .kicad_pcb file on disk (unsaved KiCad editor changes are excluded) \

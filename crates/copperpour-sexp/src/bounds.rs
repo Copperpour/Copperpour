@@ -357,6 +357,13 @@ pub fn board_page_bounds(tree: &SexpNode) -> BoardItemBounds {
     bounds
 }
 
+/// The box of `fp`, one footprint of `board`, as [`board_item_bounds`]
+/// measures it. `None` when it cannot be read.
+pub fn footprint_bounds(board: &SexpNode, fp: &SexpNode) -> Option<Bbox> {
+    let footprint_frame = crate::board::footprint_zones_in_footprint_frame(board);
+    footprint_bbox(fp, footprint_frame, &mut BoardItemBounds::default())
+}
+
 /// A footprint's box as `FOOTPRINT::GetBoundingBox(false)` computes it.
 ///
 /// What it cannot reproduce is counted on `out`: a footprint text box, a pad

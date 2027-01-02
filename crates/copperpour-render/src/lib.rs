@@ -24,20 +24,24 @@ pub struct Rendered {
     pub png: Vec<u8>,
     pub width_px: u32,
     pub height_px: u32,
-    /// The rectangle drawn, when a region was asked for.
+    /// The rectangle drawn, of a sheet's region or of a board.
     pub region: Option<Region>,
 }
 
-/// The widest render, and the tallest of a region, in pixels.
+/// The widest render, and the tallest of a region or a board, in pixels.
 const MAX_SIDE_PX: u32 = 8192;
 
 /// usvg resolves the millimetres kicad-cli gives a sheet's size in at 96 dpi.
 const PX_PER_MM: f64 = 96.0 / 25.4;
 
+/// White ground: schematic renders are compared as opaque images so alpha
+/// differences cannot masquerade as "no change".
+const GROUND: tiny_skia::Color = tiny_skia::Color::WHITE;
+
 /// Room around a string's strokes, in mm: half the pen, and a little paper.
 const STRING_MARGIN_MM: f64 = 0.2;
 
-/// A rectangle of a sheet, in the sheet's millimetres.
+/// A rectangle of a sheet or a board, in its own millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Region {
     pub x_min: f64,
@@ -57,6 +61,16 @@ impl Region {
         (shared.x_min < shared.x_max && shared.y_min < shared.y_max).then_some(shared)
     }
 
+    /// This rectangle with `margin` mm more on every side.
+    pub fn grown(self, margin: f64) -> Self {
+        Self {
+            x_min: self.x_min - margin,
+            y_min: self.y_min - margin,
+            x_max: self.x_max + margin,
+            y_max: self.y_max + margin,
+        }
+    }
+
     fn union(self, other: Self) -> Self {
         Self {
             x_min: self.x_min.min(other.x_min),
@@ -71,12 +85,22 @@ impl Region {
     }
 }
 
-/// Why a sheet cannot give the region asked for. It is the caller's to
+/// Why a sheet or a board cannot give the region asked for. It is the caller's to
 /// correct, unlike an SVG that does not render.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RegionRefusal {
-    OffSheet { width_mm: f64, height_mm: f64 },
-    TooTall { height_px: f64 },
+    OffSheet {
+        width_mm: f64,
+        height_mm: f64,
+    },
+    OffBoard {
+        board: Region,
+    },
+    /// No outline, and the plotted layers draw nothing.
+    Empty,
+    TooTall {
+        height_px: f64,
+    },
 }
 
 impl std::fmt::Display for RegionRefusal {
@@ -88,6 +112,16 @@ impl std::fmt::Display for RegionRefusal {
             } => write!(
                 formatter,
                 "lies outside the {width_mm:.1} x {height_mm:.1} mm sheet"
+            ),
+            Self::OffBoard { board } => write!(
+                formatter,
+                "lies outside the board and everything plotted: x {:.1} to {:.1}, \
+                 y {:.1} to {:.1} mm",
+                board.x_min, board.x_max, board.y_min, board.y_max
+            ),
+            Self::Empty => write!(
+                formatter,
+                "the board has no outline and these layers draw nothing"
             ),
             Self::TooTall { height_px } => write!(
                 formatter,
@@ -115,7 +149,7 @@ pub fn svg_to_png(svg: &[u8], width_px: u32) -> Result<Rendered> {
     let scale = width_px as f32 / size.width();
     let height_px = (size.height() * scale).round().max(1.0) as u32;
     let transform = tiny_skia::Transform::from_scale(scale, scale);
-    paint(&tree, transform, width_px, height_px)
+    paint(&tree, transform, width_px, height_px, GROUND)
 }
 
 /// Rasterize one region of a kicad-cli schematic export at the given pixel
@@ -138,6 +172,66 @@ pub fn svg_region_to_png(svg: &[u8], width_px: u32, region: Region) -> Result<Re
         width_mm: sheet.x_max,
         height_mm: sheet.y_max,
     })?;
+    paint_region(&tree, svg, width_px, asked, false, GROUND)
+}
+
+/// Room left around a whole board, in mm.
+pub const BOARD_MARGIN_MM: f64 = 2.0;
+
+/// What [`svg_board_to_png`] draws of a PCB plot, and how.
+#[derive(Clone, Copy, Debug)]
+pub struct BoardPicture {
+    /// The box of the board's outline, which the plotted layers need not draw.
+    pub outline: Option<Region>,
+    /// The part to draw; `None` is the outline and everything plotted, with
+    /// [`BOARD_MARGIN_MM`] around it.
+    pub region: Option<Region>,
+    /// Turned left to right, as the board looks from the back.
+    pub mirrored: bool,
+    /// The colour under the plot: red, green and blue.
+    pub ground: [u8; 3],
+}
+
+/// Rasterize a kicad-cli PCB plot at the given pixel width. The plot is on the
+/// board's own page, so its millimetres are the board file's.
+///
+/// A region is drawn as asked, grown for text as in [`svg_region_to_png`], if
+/// any of it is in the box around the outline and the plot; any other fails with
+/// [`RegionRefusal::OffBoard`], and a plot of nothing, of a board without an
+/// outline, with [`RegionRefusal::Empty`].
+pub fn svg_board_to_png(svg: &[u8], width_px: u32, picture: &BoardPicture) -> Result<Rendered> {
+    let tree = parse_svg(svg, width_px)?;
+    let mm = |px: f32| f64::from(px) / PX_PER_MM;
+    let plotted = tree.root().abs_stroke_bounding_box().map(|plot| Region {
+        x_min: mm(plot.left()),
+        y_min: mm(plot.top()),
+        x_max: mm(plot.right()),
+        y_max: mm(plot.bottom()),
+    });
+    let board = [picture.outline, plotted]
+        .into_iter()
+        .flatten()
+        .reduce(Region::union)
+        .ok_or(RegionRefusal::Empty)?;
+    let asked = match picture.region {
+        None => board.grown(BOARD_MARGIN_MM),
+        Some(region) if board.intersection(region).is_some() => region,
+        Some(_) => bail!(RegionRefusal::OffBoard { board }),
+    };
+    let [red, green, blue] = picture.ground;
+    let ground = tiny_skia::Color::from_rgba8(red, green, blue, u8::MAX);
+    paint_region(&tree, svg, width_px, asked, picture.mirrored, ground)
+}
+
+/// Paint `asked`, grown for its text, over the whole picture.
+fn paint_region(
+    tree: &usvg::Tree,
+    svg: &[u8],
+    width_px: u32,
+    asked: Region,
+    mirrored: bool,
+    ground: tiny_skia::Color,
+) -> Result<Rendered> {
     let drawn = string_boxes(svg)?
         .into_iter()
         .filter(|string| {
@@ -153,11 +247,17 @@ pub fn svg_region_to_png(svg: &[u8], width_px: u32, region: Region) -> Result<Re
         bail!(RegionRefusal::TooTall { height_px });
     }
     let scale = (px_per_mm / PX_PER_MM) as f32;
-    let transform = tiny_skia::Transform::from_scale(scale, scale).pre_translate(
-        (-drawn.x_min * PX_PER_MM) as f32,
+    // Mirrored, the region's right edge is the picture's left one.
+    let (x_scale, left) = if mirrored {
+        (-scale, drawn.x_max)
+    } else {
+        (scale, drawn.x_min)
+    };
+    let transform = tiny_skia::Transform::from_scale(x_scale, scale).pre_translate(
+        (-left * PX_PER_MM) as f32,
         (-drawn.y_min * PX_PER_MM) as f32,
     );
-    let mut rendered = paint(&tree, transform, width_px, height_px as u32)?;
+    let mut rendered = paint(tree, transform, width_px, height_px as u32, ground)?;
     rendered.region = Some(drawn);
     Ok(rendered)
 }
@@ -180,6 +280,7 @@ pub fn svg_drawing_to_png(svg: &[u8], side_px: u32) -> Result<Rendered> {
         transform,
         pixels(drawn.width()),
         pixels(drawn.height()),
+        GROUND,
     )
 }
 
@@ -202,11 +303,14 @@ fn string_boxes(svg: &[u8]) -> Result<Vec<Region>> {
                 .children()
                 .filter_map(|path| path.attribute("d"))
                 .flat_map(path_points)
-                .map(|(x, y)| Region {
-                    x_min: x - STRING_MARGIN_MM,
-                    y_min: y - STRING_MARGIN_MM,
-                    x_max: x + STRING_MARGIN_MM,
-                    y_max: y + STRING_MARGIN_MM,
+                .map(|(x, y)| {
+                    let point = Region {
+                        x_min: x,
+                        y_min: y,
+                        x_max: x,
+                        y_max: y,
+                    };
+                    point.grown(STRING_MARGIN_MM)
                 })
                 .reduce(Region::union)
         })
@@ -254,12 +358,11 @@ fn paint(
     transform: tiny_skia::Transform,
     width_px: u32,
     height_px: u32,
+    ground: tiny_skia::Color,
 ) -> Result<Rendered> {
     let mut pixmap =
         tiny_skia::Pixmap::new(width_px, height_px).context("could not allocate pixmap")?;
-    // White ground: schematic renders are compared as opaque images so alpha
-    // differences cannot masquerade as "no change".
-    pixmap.fill(tiny_skia::Color::WHITE);
+    pixmap.fill(ground);
     resvg::render(tree, transform, &mut pixmap.as_mut());
 
     let png = pixmap.encode_png().context("PNG encoding failed")?;

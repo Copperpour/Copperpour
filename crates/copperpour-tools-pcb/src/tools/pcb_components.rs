@@ -68,6 +68,7 @@ pub use footprint_data::{
 };
 
 use edit::handle_edit_component;
+pub(super) use edit::optional_kiid;
 pub(super) use placement::typed_failure_result;
 use placement::{
     handle_align_components, handle_delete_component, handle_duplicate_component,
@@ -652,7 +653,7 @@ pub fn tools() -> Vec<ToolDef> {
             "Render the saved .kicad_pcb file on disk (unsaved KiCad editor changes are excluded) \
              with kicad-cli and return provenance metadata alongside a base64 PNG. Note this is \
              kicad-cli's 3-D board render viewed from the top, not a layer plot -- there is \
-             no layer selection. Use export_svg for layer-aware 2-D output.",
+             no layer selection. Use render_board_png for layer-aware 2-D output.",
             json!({
                 "type": "object",
                 "properties": {

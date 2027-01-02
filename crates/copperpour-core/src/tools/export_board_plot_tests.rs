@@ -1,5 +1,5 @@
-//! Served refusals of `export_pdf` and `export_svg` (#1776), and of every
-//! export's `layers` (#1831).
+//! Served refusals of `export_pdf` and `export_svg` (#1776), which
+//! `render_board_png` shares, and of every export's `layers` (#1831).
 
 use crate::issue_reporting::PendingReport;
 use crate::mcp::handler::McpHandler;
@@ -18,6 +18,7 @@ const NEW_PROJECT_BOARD: &[u8] =
     include_bytes!("../../tests/fixtures/new_project_kicad10.kicad_pcb");
 const PREVIOUS: &[u8] = b"previous export";
 const TOOLS: [(&str, &str); 2] = [("export_pdf", "pdf"), ("export_svg", "svg")];
+const PLOTS: [(&str, &str); 3] = [TOOLS[0], TOOLS[1], ("render_board_png", "png")];
 
 struct Case {
     dir: tempfile::TempDir,
@@ -144,7 +145,7 @@ impl Case {
 
 #[tokio::test]
 async fn an_unusable_board_path_is_refused_before_cli() {
-    for tool in TOOLS {
+    for tool in PLOTS {
         let case = Case::new(tool);
         let cli = case.cli(3, "Failed to load board");
         let new_dir = case.dir.path().join("new");
@@ -184,7 +185,7 @@ async fn an_unusable_board_path_is_refused_before_cli() {
 
 #[tokio::test]
 async fn a_board_the_default_layers_cannot_be_read_from_is_malformed() {
-    for tool in TOOLS {
+    for tool in PLOTS {
         let case = Case::new(tool);
         let cli = case.cli(3, "Failed to load board");
         let bad = case.dir.path().join("bad.kicad_pcb");
@@ -261,7 +262,7 @@ fn impossible_name() -> String {
 
 #[tokio::test]
 async fn a_file_name_the_system_refuses_is_an_argument_refusal() {
-    for tool in TOOLS {
+    for tool in PLOTS {
         let case = Case::new(tool);
         let cli = case.cli(3, "Failed to load board");
         for (field, diagnostic) in [
@@ -281,7 +282,7 @@ async fn a_file_name_the_system_refuses_is_an_argument_refusal() {
 
 #[tokio::test]
 async fn an_unusable_output_path_is_refused_before_cli() {
-    for tool in TOOLS {
+    for tool in PLOTS {
         let case = Case::new(tool);
         let cli = case.cli(3, "Failed to load board");
         let trailing = case.dir.path().join("trailing");
@@ -321,8 +322,9 @@ async fn an_unusable_output_path_is_refused_before_cli() {
 #[tokio::test]
 async fn an_unknown_or_missing_layer_is_refused_before_cli() {
     for tool in [
-        TOOLS[0],
-        TOOLS[1],
+        PLOTS[0],
+        PLOTS[1],
+        PLOTS[2],
         ("export_gerber", "gbr"),
         ("export_dxf", "dxf"),
     ] {
@@ -373,7 +375,7 @@ async fn an_unknown_or_missing_layer_is_refused_before_cli() {
 
 /// `args` without the output argument `tool` does not have.
 fn served_args(tool: &str, mut args: Value) -> Value {
-    let unused = if matches!(tool, "export_pdf" | "export_svg") {
+    let unused = if matches!(tool, "export_pdf" | "export_svg" | "render_board_png") {
         "output_dir"
     } else {
         "output"
@@ -413,7 +415,7 @@ async fn explicit_layers_of_a_new_projects_board_are_plotted() {
 /// The board has the requested layers, so neither failure is the caller's.
 #[tokio::test]
 async fn a_plot_that_fails_with_layers_of_the_board_is_reported() {
-    for tool in TOOLS {
+    for tool in PLOTS {
         let case = Case::new(tool);
         let args = case.args_with("layers", json!(["F.Cu"]));
         let cli = case.cli(1, "Something else");
@@ -530,7 +532,7 @@ async fn permissions_on_the_board_and_the_output_directory_are_refusals() {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     };
 
-    for tool in TOOLS {
+    for tool in PLOTS {
         let case = Case::new(tool);
         let cli = case.cli(3, "Failed to load board");
         let board = case.dir.path().join("unreadable.kicad_pcb");
