@@ -123,7 +123,7 @@ fn pad_type_name(value: i32) -> Option<String> {
         PadType::PtSmd => Some("smd".to_string()),
         PadType::PtEdgeConnector => Some("edge_connector".to_string()),
         PadType::PtNpth => Some("np_thru_hole".to_string()),
-        PadType::PtUnknown => None,
+        PadType::PtUnknown | PadType::PtNonComponent => None,
     }
 }
 
@@ -266,6 +266,8 @@ fn geometry_kind(geometry: &kiapi::common::types::graphic_shape::Geometry) -> &'
         Geometry::Circle(_) => "circle",
         Geometry::Polygon(_) => "polygon",
         Geometry::Bezier(_) => "bezier",
+        Geometry::Ellipse(_) => "ellipse",
+        Geometry::EllipseArc(_) => "ellipse_arc",
     }
 }
 
@@ -417,6 +419,8 @@ fn geometry_points(geometry: &kiapi::common::types::graphic_shape::Geometry) -> 
         Geometry::Arc(a) => pts([&a.start, &a.mid, &a.end, none], 3),
         Geometry::Circle(c) => pts([&c.center, &c.radius_point, none, none], 2),
         Geometry::Bezier(b) => pts([&b.start, &b.control1, &b.control2, &b.end], 4),
+        Geometry::Ellipse(e) => pts([&e.center, none, none, none], 1),
+        Geometry::EllipseArc(e) => pts([&e.center, none, none, none], 1),
         Geometry::Polygon(ps) => ps
             .polygons
             .first()
@@ -621,6 +625,10 @@ fn shape_kind_and_origin(
                 }),
         ),
         Geometry::Bezier(bezier) => ("curve", bezier.start.map(point_in_mm)),
+        // `delete_graphics` filters both live and file modes with `"shape"` for
+        // shapes outside its known kind vocabulary (`pcb_board/graphics.rs`).
+        Geometry::Ellipse(ellipse) => ("shape", ellipse.center.map(point_in_mm)),
+        Geometry::EllipseArc(arc) => ("shape", arc.center.map(point_in_mm)),
     }
 }
 
@@ -905,5 +913,35 @@ mod pad_drill_offset_tests {
             offset_in_mm(offset_nm(100_000, 0)),
             Some(IpcVector2 { x: 0.1, y: 0.0 })
         );
+    }
+
+    #[test]
+    fn shape_kind_and_origin_reports_ellipses_as_shape() {
+        use kiapi::common::types::{
+            GraphicEllipseArcAttributes, GraphicEllipseAttributes, GraphicShape, Vector2,
+            graphic_shape::Geometry,
+        };
+        let center = Some(Vector2 {
+            x_nm: 10_000_000,
+            y_nm: 20_000_000,
+        });
+        for geometry in [
+            Geometry::Ellipse(GraphicEllipseAttributes {
+                center,
+                ..Default::default()
+            }),
+            Geometry::EllipseArc(GraphicEllipseArcAttributes {
+                center,
+                ..Default::default()
+            }),
+        ] {
+            let shape = GraphicShape {
+                geometry: Some(geometry),
+                ..Default::default()
+            };
+            let (kind, origin) = shape_kind_and_origin(Some(&shape));
+            assert_eq!(kind, "shape");
+            assert_eq!(origin, Some(IpcVector2 { x: 10.0, y: 20.0 }));
+        }
     }
 }

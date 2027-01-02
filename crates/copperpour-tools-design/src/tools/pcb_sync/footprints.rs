@@ -494,6 +494,7 @@ fn hidden_field(
         name: field.name.clone(),
         text: Some(text),
         visible: false,
+        custom_properties: vec![],
     }
 }
 

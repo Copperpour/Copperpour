@@ -735,7 +735,7 @@ fn graphic_points(graphic: &BoardGraphicShape) -> Vec<Vector2> {
         Some(Geometry::Circle(c)) => vec![c.center, c.radius_point],
         Some(Geometry::Polygon(set)) => return polyset_points(set),
         Some(Geometry::Bezier(b)) => vec![b.start, b.control1, b.control2, b.end],
-        None => Vec::new(),
+        Some(Geometry::Ellipse(_) | Geometry::EllipseArc(_)) | None => Vec::new(),
     };
     points.into_iter().flatten().collect()
 }
@@ -762,7 +762,7 @@ pub(super) fn graphic_row(graphic: &BoardGraphicShape) -> Value {
         }
         Some(Geometry::Bezier(b)) => json!({"shape": "bezier", "start": xy(b.start),
             "control1": xy(b.control1), "control2": xy(b.control2), "end": xy(b.end)}),
-        None => json!({"shape": null}),
+        Some(Geometry::Ellipse(_) | Geometry::EllipseArc(_)) | None => json!({"shape": null}),
     }
 }
 

@@ -182,7 +182,7 @@ fn build_graphic_child(
                 // KiCad loads footprint text as multiline.
                 attributes.multiline = true;
                 attributes.keep_upright = *keep_upright;
-                attributes.line_spacing = style.line_spacing;
+                attributes.line_spacing = Some(style.line_spacing);
                 attributes.size = Some(builders::vec2(style.width.unwrap_or(*size), *size));
                 attributes.horizontal_alignment = match style.horizontal {
                     crate::IpcTextHorizontal::Left => HorizontalAlignment::HaLeft,
@@ -1117,8 +1117,10 @@ impl KiCadIpcClient {
                     knockout: false,
                     locked: kiapi::common::types::LockedState::LsUnlocked as i32,
                     parent: None,
+                    custom_properties: vec![],
                 }),
                 visible,
+                custom_properties: vec![],
             }
         };
         let reference_field = text_field(

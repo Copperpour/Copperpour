@@ -1,4 +1,4 @@
-//! Auto-generated protobuf types from KiCAD 10 API .proto files.
+//! Auto-generated protobuf types from the vendored KiCad IPC API .proto files.
 //! These are compiled by prost-build in build.rs.
 
 pub mod kiapi {
@@ -51,6 +51,10 @@ pub mod kiapi {
 
         pub mod types {
             include!(concat!(env!("OUT_DIR"), "/kiapi.schematic.types.rs"));
+        }
+
+        pub mod jobs {
+            include!(concat!(env!("OUT_DIR"), "/kiapi.schematic.jobs.rs"));
         }
 
         pub mod tasks {

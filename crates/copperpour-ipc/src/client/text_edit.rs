@@ -152,7 +152,7 @@ pub(crate) fn text_state(text: &board::BoardText) -> std::result::Result<IpcText
         mirrored: attributes.mirrored,
         multiline: attributes.multiline,
         keep_upright: attributes.keep_upright,
-        line_spacing: attributes.line_spacing,
+        line_spacing: attributes.line_spacing.unwrap_or(0.0),
         knockout: text.knockout,
         locked: text.locked == common::LockedState::LsLocked as i32,
     })

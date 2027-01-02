@@ -1848,6 +1848,7 @@ fn board_extents_measures_a_table_on_live_kicad() {
             }),
             column_span: 1,
             row_span: 1,
+            custom_properties: vec![],
         }],
         ..Default::default()
     };

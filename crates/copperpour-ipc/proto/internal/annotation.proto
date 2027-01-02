@@ -1,7 +1,7 @@
 /*
  * This program source code file is part of KiCad, a free EDA CAD application.
  *
- * Copyright (C) KiCad Developers, see AUTHORS.txt for contributors.
+ * Copyright (C) 2026 KiCad Developers, see AUTHORS.txt for contributors.
  *
  * This program is free software: you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the
@@ -17,18 +17,38 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// The Specctra export job of KiCad 11.0.0-rc1's board/board_jobs.proto, verbatim.
-// See proto-manifest.toml.
+// Private cross-editor messages used by forward and back annotation.
+// kiapi.internal messages do not follow API stability guarantees.
 
 syntax = "proto3";
 
-package kiapi.board.jobs;
+package kiapi.internal;
 
-import "common/types/jobs.proto";
+import "common/types/base_types.proto";
 
-// Exports a board to Specctra DSN format.  Returns RunJobResponse.
-// Since: 11.0
-message RunBoardJobExportSpecctraDsn
+
+message GenerateNetlistRequest
 {
-    kiapi.common.types.RunJobSettings job_settings = 1;
+  kiapi.common.types.DocumentSpecifier document = 1;
+}
+
+message GenerateNetlistResponse
+{
+  bool success = 1;
+  string netlist = 2;
+  string report = 3;
+}
+
+message RelinkFootprintsRequest
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+  string schematic_netlist = 2;
+}
+
+message RelinkFootprintsResponse
+{
+  bool success = 1;
+  uint32 error_count = 2;
+  uint32 warning_count = 3;
+  string report = 4;
 }

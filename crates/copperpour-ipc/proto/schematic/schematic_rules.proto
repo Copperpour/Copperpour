@@ -18,15 +18,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// The ERC marker of KiCad 11.0.0-rc1's schematic/schematic_rules.proto, verbatim,
-// importing common/types/markers.proto for RuleSeverity. See proto-manifest.toml.
-
 syntax = "proto3";
 
 package kiapi.schematic;
 
 import "common/types/base_types.proto";
-import "common/types/markers.proto";
 
 enum ErcErrorType
 {
@@ -139,4 +135,16 @@ message ErcMarker
   // This field is report-only: it is filled in when available and is read-only to API clients.
   // Since: 11.0
   bool excluded = 10;
+}
+
+message ErcSeveritySetting
+{
+  ErcErrorType rule_type = 1;
+  kiapi.common.types.RuleSeverity severity = 2;
+}
+
+message ErcExclusion
+{
+  ErcMarker marker = 1;
+  string comment = 2;
 }

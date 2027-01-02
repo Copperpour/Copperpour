@@ -169,41 +169,24 @@ fn rewrite_length_delimited_fields(
     changed.then_some(out)
 }
 
-/// Whether `field` is a KiCad 11 message-typed field of `PostMachiningProperties`
-/// (`size`/`depth` as `Distance`, `angle` as `Angle`). KiCad 10 encodes these
-/// as `int32` varints (`content` is `None`) and corrupt payloads fail decode.
-fn is_kicad11_post_machining_field(field: &WireField<'_>) -> bool {
-    use prost::encoding::WireType;
-
-    let Some(content) = field.content else {
-        return false;
-    };
-    let Some(inner) = wire_fields(content) else {
-        return false;
-    };
-    match field.number {
-        // Distance { int64 value_nm = 1 } (varint).
-        2 | 3 => inner
-            .iter()
-            .all(|sub| sub.number == 1 && sub.wire_type == WireType::Varint),
-        // Angle { double value_degrees = 1 } (64-bit).
-        4 => inner
-            .iter()
-            .all(|sub| sub.number == 1 && sub.wire_type == WireType::SixtyFourBit),
-        _ => false,
-    }
+/// Whether `field` is a KiCad 10 `int32` varint field of
+/// `PostMachiningProperties` (`size`/`depth`/`angle`). KiCad 11 encodes these
+/// as `Distance`/`Angle` submessages (`WireType::LengthDelimited`), and
+/// corrupt payloads of other wire types fail decode.
+fn is_kicad10_post_machining_field(field: &WireField<'_>) -> bool {
+    matches!(field.number, 2..=4) && field.wire_type == prost::encoding::WireType::Varint
 }
 
-/// Strip KiCad 11 message-typed `size`/`depth`/`angle` fields from a
-/// `PostMachiningProperties` submessage so the vendored KiCad 10 schema can
+/// Strip KiCad 10 `int32` varint `size`/`depth`/`angle` fields from a
+/// `PostMachiningProperties` submessage so the vendored KiCad 11 schema can
 /// decode it. Keeps the parent field even when empty so `mode == 0` entries
 /// still round-trip via `collect_unread` + `with_field`.
-fn strip_kicad11_post_machining_props(bytes: &[u8]) -> Option<Vec<u8>> {
+fn strip_kicad10_post_machining_props(bytes: &[u8]) -> Option<Vec<u8>> {
     let fields = wire_fields(bytes)?;
     let mut changed = false;
     let mut out = Vec::new();
     for (index, field) in fields.iter().enumerate() {
-        if is_kicad11_post_machining_field(field) {
+        if is_kicad10_post_machining_field(field) {
             if !changed {
                 out.reserve(bytes.len());
                 for prior in &fields[..index] {
@@ -218,30 +201,30 @@ fn strip_kicad11_post_machining_props(bytes: &[u8]) -> Option<Vec<u8>> {
     changed.then_some(out)
 }
 
-fn strip_kicad11_post_machining_in_pad_stack(bytes: &[u8]) -> Option<Vec<u8>> {
+fn strip_kicad10_post_machining_in_pad_stack(bytes: &[u8]) -> Option<Vec<u8>> {
     rewrite_length_delimited_fields(
         bytes,
         |number| matches!(number, 12 | 13),
-        |_, content| strip_kicad11_post_machining_props(content),
+        |_, content| strip_kicad10_post_machining_props(content),
     )
 }
 
-fn strip_kicad11_post_machining_in_item(short_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+fn strip_kicad10_post_machining_in_item(short_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match short_type {
         "Via" => rewrite_length_delimited_fields(
             bytes,
             |number| number == 3,
-            |_, content| strip_kicad11_post_machining_in_pad_stack(content),
+            |_, content| strip_kicad10_post_machining_in_pad_stack(content),
         ),
         "Pad" => rewrite_length_delimited_fields(
             bytes,
             |number| number == 6,
-            |_, content| strip_kicad11_post_machining_in_pad_stack(content),
+            |_, content| strip_kicad10_post_machining_in_pad_stack(content),
         ),
         "Footprint" => rewrite_length_delimited_fields(
             bytes,
             |number| number == 11,
-            |_, content| strip_kicad11_post_machining_in_any_bytes(content),
+            |_, content| strip_kicad10_post_machining_in_any_bytes(content),
         ),
         "FootprintInstance" => rewrite_length_delimited_fields(
             bytes,
@@ -250,7 +233,7 @@ fn strip_kicad11_post_machining_in_item(short_type: &str, bytes: &[u8]) -> Optio
                 rewrite_length_delimited_fields(
                     definition,
                     |number| number == 11,
-                    |_, content| strip_kicad11_post_machining_in_any_bytes(content),
+                    |_, content| strip_kicad10_post_machining_in_any_bytes(content),
                 )
             },
         ),
@@ -258,15 +241,15 @@ fn strip_kicad11_post_machining_in_item(short_type: &str, bytes: &[u8]) -> Optio
     }
 }
 
-fn strip_kicad11_post_machining_in_any_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+fn strip_kicad10_post_machining_in_any_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut any = prost_types::Any::decode(bytes).ok()?;
     let updated =
-        strip_kicad11_post_machining_in_item(short_name(any_type_name(&any)), &any.value)?;
+        strip_kicad10_post_machining_in_item(short_name(any_type_name(&any)), &any.value)?;
     any.value = updated;
     Some(any.encode_to_vec())
 }
 
-fn strip_kicad11_post_machining_in_net_class(bytes: &[u8]) -> Option<Vec<u8>> {
+fn strip_kicad10_post_machining_in_net_class(bytes: &[u8]) -> Option<Vec<u8>> {
     rewrite_length_delimited_fields(
         bytes,
         |number| number == 3,
@@ -274,27 +257,27 @@ fn strip_kicad11_post_machining_in_net_class(bytes: &[u8]) -> Option<Vec<u8>> {
             rewrite_length_delimited_fields(
                 board,
                 |number| matches!(number, 6 | 7),
-                |_, stack| strip_kicad11_post_machining_in_pad_stack(stack),
+                |_, stack| strip_kicad10_post_machining_in_pad_stack(stack),
             )
         },
     )
 }
 
-/// Strip KiCad 11 message-typed `PostMachiningProperties` fields from an IPC
-/// reply before callers decode it with the vendored KiCad 10 protocol (#2077).
-/// Call [`KiCadIpcClient::remember_read_items`] first so `read_items` keeps
-/// KiCad's original bytes for `UpdateItems` round-tripping.
-pub(super) fn strip_kicad11_post_machining_in_reply(reply: &mut prost_types::Any) {
+/// Strip KiCad 10 `int32` varint `PostMachiningProperties` fields from an IPC
+/// reply before callers decode it with the vendored KiCad 11 protocol (#67,
+/// #2077). Call [`KiCadIpcClient::remember_read_items`] first so `read_items`
+/// keeps KiCad's original bytes for `UpdateItems` round-tripping.
+pub(super) fn strip_kicad10_post_machining_in_reply(reply: &mut prost_types::Any) {
     let updated = match any_type_name(reply) {
         "kiapi.common.commands.GetItemsResponse" => rewrite_length_delimited_fields(
             &reply.value,
             |number| number == 3,
-            |_, content| strip_kicad11_post_machining_in_any_bytes(content),
+            |_, content| strip_kicad10_post_machining_in_any_bytes(content),
         ),
         "kiapi.common.commands.SelectionResponse" => rewrite_length_delimited_fields(
             &reply.value,
             |number| number == 1,
-            |_, content| strip_kicad11_post_machining_in_any_bytes(content),
+            |_, content| strip_kicad10_post_machining_in_any_bytes(content),
         ),
         "kiapi.common.commands.CreateItemsResponse"
         | "kiapi.common.commands.UpdateItemsResponse"
@@ -305,14 +288,14 @@ pub(super) fn strip_kicad11_post_machining_in_reply(reply: &mut prost_types::Any
                 rewrite_length_delimited_fields(
                     result,
                     |number| number == 2,
-                    |_, content| strip_kicad11_post_machining_in_any_bytes(content),
+                    |_, content| strip_kicad10_post_machining_in_any_bytes(content),
                 )
             },
         ),
         "kiapi.common.commands.NetClassesResponse" => rewrite_length_delimited_fields(
             &reply.value,
             |number| number == 1,
-            |_, content| strip_kicad11_post_machining_in_net_class(content),
+            |_, content| strip_kicad10_post_machining_in_net_class(content),
         ),
         "kiapi.board.commands.NetClassForNetsResponse" => rewrite_length_delimited_fields(
             &reply.value,
@@ -321,7 +304,7 @@ pub(super) fn strip_kicad11_post_machining_in_reply(reply: &mut prost_types::Any
                 rewrite_length_delimited_fields(
                     entry,
                     |number| number == 2,
-                    |_, content| strip_kicad11_post_machining_in_net_class(content),
+                    |_, content| strip_kicad10_post_machining_in_net_class(content),
                 )
             },
         ),
@@ -334,7 +317,7 @@ pub(super) fn strip_kicad11_post_machining_in_reply(reply: &mut prost_types::Any
 
 /// `item` as the vendored protocol can decode it.
 pub(super) fn decodable(item: &prost_types::Any) -> std::borrow::Cow<'_, prost_types::Any> {
-    match strip_kicad11_post_machining_in_item(short_name(any_type_name(item)), &item.value) {
+    match strip_kicad10_post_machining_in_item(short_name(any_type_name(item)), &item.value) {
         Some(value) => std::borrow::Cow::Owned(prost_types::Any {
             type_url: item.type_url.clone(),
             value,
@@ -370,6 +353,7 @@ fn reencoded(item: &prost_types::Any) -> std::result::Result<Vec<u8>, String> {
         "Field" => through::<board::Field>(bytes),
         "Table" => through::<board::Table>(bytes),
         "Footprint3DModel" => through::<board::Footprint3DModel>(bytes),
+        "Body3D" => through::<board::Body3D>(bytes),
         "FootprintInstance" => through::<board::FootprintInstance>(bytes),
         _ => return Err(format!("an item of type {name}")),
     }
@@ -385,52 +369,17 @@ fn unread_fields(item: &prost_types::Any) -> std::result::Result<Vec<UnreadField
     Ok(unread)
 }
 
-/// Whether the field at `path` of an item of type `item` (a KiCad 11.0.0-rc1
-/// field number) means the same after the item is moved, turned or edited, so
-/// that its old value can go back as it was. Geometry never does.
+/// Whether the field at `path` of an item of type `item` means the same after
+/// the item is moved, turned or edited, so that its old value can go back as
+/// it was. Geometry never does.
 fn stays_valid_when_moved(item: &str, path: &[u32]) -> bool {
-    // A footprint's mandatory fields, on the instance and in its definition.
-    let (item, path) = match path {
-        [7..=10, field @ ..] | [6, 7..=10, field @ ..] if item == FOOTPRINT => (FIELD, field),
-        _ => (item, path),
-    };
-    is_always_sent(item, path)
-        || matches!(
-            (short_name(item), path),
-            // Custom properties, a field's text having its own.
-            ("Track", [10])
-                | ("Arc" | "Via", [11])
-                | ("BoardGraphicShape", [8])
-                | ("BoardText" | "BoardTextBox" | "Group" | "ReferencePoint", [7])
-                | ("Field", [5] | [3, 7])
-                | ("Pad", [17])
-                | ("Zone" | "Table", [15])
-                | ("Dimension", [25])
-                | ("Barcode", [16])
-                | ("ReferenceImage", [9])
-                | ("FootprintInstance", [19])
-                // Line endings.
-                | ("BoardGraphicShape", [1, 12 | 13])
-                // Simulation role of a pad.
-                | ("Pad", [12])
-                // Counterbore/countersink dimensions and angle are hole-relative
-                // scalars that stay valid when a via or pad moves, rotates, or
-                // changes net/teardrops; dropping the submessage itself fails
-                // `with_field` (#2077).
-                | ("Via", [3, 12 | 13, 2..=4])
-                | ("Pad", [6, 12 | 13, 2..=4])
-                // Exclusion from simulation, and height above the board.
-                | ("FootprintInstance", [11, 10] | [6, 3, 10] | [6, 13])
-        )
-}
-
-/// Whether KiCad 11 sends the field at `path` for every item of this type, so
-/// that its presence does not mean anyone set it: the copper thieving settings
-/// of a zone, and the border stroke of a text box.
-fn is_always_sent(item: &str, path: &[u32]) -> bool {
     matches!(
         (short_name(item), path),
-        ("Zone", [6, 10]) | ("BoardTextBox", [8])
+        // KiCad 10 counterbore/countersink `int32` varints are hole-relative
+        // scalars that stay valid when a via or pad moves, rotates, or changes
+        // net/teardrops; dropping the submessage itself fails `with_field`
+        // (#67, #2077).
+        ("Via", [3, 12 | 13, 2..=4]) | ("Pad", [6, 12 | 13, 2..=4])
     )
 }
 
@@ -535,10 +484,7 @@ fn keep_unread_children(
         // The update removes or replaces this child, so there is nothing to
         // put its fields back into.
         let name = any_type_name(child);
-        if let Some(lost) = unread_fields(child)?
-            .iter()
-            .find(|field| !is_always_sent(name, &field.path))
-        {
+        if let Some(lost) = unread_fields(child)?.first() {
             return Err(describe(name, lost));
         }
     }
@@ -637,48 +583,121 @@ fn cannot_keep(
 mod tests {
     use super::*;
 
+    /// Rewrite a KiCad 11 `PostMachiningProperties` submessage into KiCad 10's
+    /// `int32` varint wire form (`size`/`depth`/`angle` as varints).
+    fn kicad10_post_machining_props(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for field in wire_fields(bytes).unwrap() {
+            match field.number {
+                2 => prost::encoding::int32::encode(2, &1_600_000, &mut out),
+                3 => prost::encoding::int32::encode(3, &500_000, &mut out),
+                4 => prost::encoding::int32::encode(4, &900, &mut out),
+                _ => out.extend(field.raw),
+            }
+        }
+        out
+    }
+
+    fn as_kicad10_post_machined_item(item: &prost_types::Any) -> prost_types::Any {
+        let updated = match short_name(any_type_name(item)) {
+            "Via" => rewrite_length_delimited_fields(
+                &item.value,
+                |n| n == 3,
+                |_, stack| {
+                    rewrite_length_delimited_fields(
+                        stack,
+                        |n| matches!(n, 12 | 13),
+                        |_, pm| Some(kicad10_post_machining_props(pm)),
+                    )
+                },
+            ),
+            "Pad" => rewrite_length_delimited_fields(
+                &item.value,
+                |n| n == 6,
+                |_, stack| {
+                    rewrite_length_delimited_fields(
+                        stack,
+                        |n| matches!(n, 12 | 13),
+                        |_, pm| Some(kicad10_post_machining_props(pm)),
+                    )
+                },
+            ),
+            "FootprintInstance" => rewrite_length_delimited_fields(
+                &item.value,
+                |n| n == 6,
+                |_, def| {
+                    rewrite_length_delimited_fields(
+                        def,
+                        |n| n == 11,
+                        |_, child_bytes| {
+                            let mut child = prost_types::Any::decode(child_bytes).ok()?;
+                            if short_name(any_type_name(&child)) != "Pad" {
+                                return None;
+                            }
+                            let rewritten = as_kicad10_post_machined_item(&child);
+                            (rewritten.value != child.value).then(|| {
+                                child.value = rewritten.value;
+                                child.encode_to_vec()
+                            })
+                        },
+                    )
+                },
+            ),
+            _ => None,
+        };
+        prost_types::Any {
+            type_url: item.type_url.clone(),
+            value: updated.unwrap_or_else(|| item.value.clone()),
+        }
+    }
+
     #[test]
-    fn strip_reply_decodes_echoed_items_in_update_and_flip_responses() {
+    fn strip_reply_decodes_echoed_kicad10_items_in_update_and_flip_responses() {
         let capture = kiapi::common::commands::GetItemsResponse::decode(
             include_bytes!("../../tests/fixtures/post_machined_via_kicad11.ipc.bin").as_slice(),
         )
         .unwrap();
-        let raw_via = capture
+        let k11_via = capture
             .items
             .iter()
             .find(|item| {
                 any_type_name(item) == "kiapi.board.types.Via"
-                    && kiapi::board::types::Via::decode(item.value.as_slice()).is_err()
+                    && content_of(content_of(&item.value, 3).unwrap_or(&[]), 12).is_some()
             })
-            .unwrap()
-            .clone();
-        let raw_fp = capture
+            .unwrap();
+        let k11_fp = capture
             .items
             .iter()
             .find(|item| any_type_name(item) == FOOTPRINT)
-            .unwrap()
-            .clone();
+            .unwrap();
 
-        // UpdateItemsResponse echoing a post-machined via.
+        // KiCad 11 decodes directly under the vendored 11.0.0-rc1 schema.
+        assert!(kiapi::board::types::Via::decode(k11_via.value.as_slice()).is_ok());
+
+        let raw_via = as_kicad10_post_machined_item(k11_via);
+        let raw_fp = as_kicad10_post_machined_item(k11_fp);
+        assert!(kiapi::board::types::Via::decode(raw_via.value.as_slice()).is_err());
+
+        // UpdateItemsResponse echoing a KiCad 10 post-machined via.
         let mut update_reply = crate::builders::pack_any(
             &kiapi::common::commands::UpdateItemsResponse {
                 header: None,
                 status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
                 updated_items: vec![kiapi::common::commands::ItemUpdateResult {
                     status: None,
-                    item: Some(raw_via.clone()),
+                    item: Some(raw_via),
                 }],
             },
             "kiapi.common.commands.UpdateItemsResponse",
         );
-        strip_kicad11_post_machining_in_reply(&mut update_reply);
+        strip_kicad10_post_machining_in_reply(&mut update_reply);
         let decoded_update =
             kiapi::common::commands::UpdateItemsResponse::decode(update_reply.value.as_slice())
                 .unwrap();
         let echoed_via = decoded_update.updated_items[0].item.as_ref().unwrap();
         assert!(kiapi::board::types::Via::decode(echoed_via.value.as_slice()).is_ok());
 
-        // FlipItemsResponse echoing a footprint holding a post-machined pad.
+        // FlipItemsResponse echoing a footprint holding a KiCad 10 post-machined pad.
         let mut flip_reply = crate::builders::pack_any(
             &kiapi::board::commands::FlipItemsResponse {
                 header: None,
@@ -690,7 +709,7 @@ mod tests {
             },
             "kiapi.board.commands.FlipItemsResponse",
         );
-        strip_kicad11_post_machining_in_reply(&mut flip_reply);
+        strip_kicad10_post_machining_in_reply(&mut flip_reply);
         let decoded_flip =
             kiapi::board::commands::FlipItemsResponse::decode(flip_reply.value.as_slice()).unwrap();
         let echoed_fp = kiapi::board::types::FootprintInstance::decode(
@@ -721,16 +740,15 @@ mod tests {
             include_bytes!("../../tests/fixtures/post_machined_via_kicad11.ipc.bin").as_slice(),
         )
         .unwrap();
-        let raw_fp = capture
+        let k11_fp = capture
             .items
             .iter()
             .find(|item| any_type_name(item) == FOOTPRINT)
             .unwrap();
-        let fp = kiapi::board::types::FootprintInstance::decode(raw_fp.value.as_slice()).unwrap();
-        let raw_def = fp.definition.unwrap();
-        let stripped_def_bytes =
-            strip_kicad11_post_machining_in_item("Footprint", &raw_def.encode_to_vec())
-                .expect("bare Footprint must strip nested post-machined pad");
+        let raw_fp = as_kicad10_post_machined_item(k11_fp);
+        let raw_def_bytes = content_of(&raw_fp.value, 6).unwrap();
+        let stripped_def_bytes = strip_kicad10_post_machining_in_item("Footprint", raw_def_bytes)
+            .expect("bare Footprint must strip nested KiCad 10 post-machined pad");
         let stripped_def =
             kiapi::board::types::Footprint::decode(stripped_def_bytes.as_slice()).unwrap();
         let pads: Vec<_> = stripped_def
@@ -743,8 +761,8 @@ mod tests {
             assert!(kiapi::board::types::Pad::decode(pad.value.as_slice()).is_ok());
         }
 
-        // Pad with KiCad 11 back_post_machining (field 6 -> 13).
-        let raw_back_via = capture
+        // Pad with KiCad 10 varint back_post_machining (field 6 -> 13).
+        let k11_back_via = capture
             .items
             .iter()
             .find(|item| {
@@ -752,9 +770,11 @@ mod tests {
                     && content_of(content_of(&item.value, 3).unwrap_or(&[]), 13).is_some()
             })
             .unwrap();
-        let back_pm = content_of(content_of(&raw_back_via.value, 3).unwrap(), 13).unwrap();
+        let back_pm = kicad10_post_machining_props(
+            content_of(content_of(&k11_back_via.value, 3).unwrap(), 13).unwrap(),
+        );
         let mut stack_bytes = Vec::new();
-        prost::encoding::bytes::encode(13, &back_pm.to_vec(), &mut stack_bytes);
+        prost::encoding::bytes::encode(13, &back_pm, &mut stack_bytes);
         let mut pad = kiapi::board::types::Pad::decode(pads[0].value.as_slice()).unwrap();
         pad.pad_stack = None;
         let mut pad_bytes = pad.encode_to_vec();
@@ -766,7 +786,7 @@ mod tests {
             value: pad_bytes.clone(),
         };
         let stripped_pad =
-            strip_kicad11_post_machining_in_item("Pad", &pad_bytes).expect("Pad strips field 13");
+            strip_kicad10_post_machining_in_item("Pad", &pad_bytes).expect("Pad strips field 13");
         let decoded_pad = kiapi::board::types::Pad::decode(stripped_pad.as_slice()).unwrap();
         assert_eq!(
             decoded_pad
@@ -782,7 +802,7 @@ mod tests {
         let mut edited_pad = crate::builders::pack_any(&decoded_pad, "kiapi.board.types.Pad");
         keep_unread_fields(&raw_pad_any, &mut edited_pad).unwrap();
         let round_tripped = content_of(content_of(&edited_pad.value, 6).unwrap(), 13).unwrap();
-        let mut before_fields: Vec<_> = wire_fields(back_pm)
+        let mut before_fields: Vec<_> = wire_fields(&back_pm)
             .unwrap()
             .into_iter()
             .map(|f| f.raw)

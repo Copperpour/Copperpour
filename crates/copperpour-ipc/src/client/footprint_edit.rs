@@ -595,8 +595,10 @@ impl KiCadIpcClient {
                     knockout: false,
                     locked: kiapi::common::types::LockedState::LsUnlocked as i32,
                     parent: None,
+                    custom_properties: vec![],
                 }),
                 visible: visible.unwrap_or(false),
+                custom_properties: vec![],
             };
             definition
                 .items

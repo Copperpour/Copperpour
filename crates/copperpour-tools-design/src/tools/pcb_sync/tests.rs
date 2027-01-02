@@ -419,7 +419,7 @@ fn shown_custom_field(
                     angle: Some(common::Angle {
                         value_degrees: 90.0,
                     }),
-                    line_spacing: 1.0,
+                    line_spacing: Some(1.0),
                     keep_upright: true,
                     visible: true,
                     ..Default::default()
@@ -431,8 +431,10 @@ fn shown_custom_field(
             knockout: false,
             locked: common::LockedState::LsLocked as i32,
             parent: None,
+            custom_properties: vec![],
         }),
         visible: true,
+        custom_properties: vec![],
     }
 }
 

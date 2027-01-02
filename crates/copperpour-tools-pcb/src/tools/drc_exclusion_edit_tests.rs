@@ -764,8 +764,8 @@ async fn a_drc_that_kicad_does_not_finish_is_refused_with_its_reason() {
     );
 }
 
-/// A full disk is KiCad 11's `AS_INTERNAL_ERROR`, 9, which the API of 10.0.8
-/// does not have.
+/// A full disk is KiCad 11's `AS_INTERNAL_ERROR`, 9, which is not an explicit
+/// refusal that proves nothing changed.
 #[tokio::test]
 async fn a_request_that_kicad_does_not_carry_out_changes_nothing() {
     for (refuses, kind, why) in [
@@ -782,8 +782,8 @@ async fn a_request_that_kicad_does_not_carry_out_changes_nothing() {
         (
             ("SaveDocument", 9, "board could not be saved"),
             "handler_error",
-            "KiCad did not complete kiapi.common.commands.SaveDocument: unknown response status \
-             code 9: \"board could not be saved\". The project is unchanged.",
+            "KiCad IPC error: board could not be saved (AS_INTERNAL_ERROR). The project is \
+             unchanged.",
         ),
     ] {
         let fake = Fake {
@@ -795,6 +795,32 @@ async fn a_request_that_kicad_does_not_carry_out_changes_nothing() {
         setup.assert_refused(&body, kind, "");
         assert_eq!(body["message"], why);
     }
+}
+
+#[test]
+fn as_internal_error_maps_to_typed_rejection_with_unknown_outcome() {
+    let error = anyhow::Error::new(copperpour_ipc::client::ApiStatusError {
+        code: kiapi::common::ApiStatusCode::AsInternalError as i32,
+        code_name: "AS_INTERNAL_ERROR".to_string(),
+        message: "board could not be saved".to_string(),
+        command: "SaveDocument".to_string(),
+        accepted_change: None,
+    });
+    assert!(!copperpour_ipc::client::is_explicit_refusal(
+        "AS_INTERNAL_ERROR"
+    ));
+    let failure = copperpour_ipc::IpcFailure::from_error(error);
+    match &failure {
+        copperpour_ipc::IpcFailure::Rejected { status, message } => {
+            assert_eq!(status.as_deref(), Some("AS_INTERNAL_ERROR"));
+            assert!(message.contains("board could not be saved"), "{message}");
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    let guidance = copperpour_tool_api::tools::ipc_recovery::for_ipc_failure(&failure);
+    assert_eq!(guidance.cause, "kicad_api_rejection");
+    assert_eq!(guidance.mutation_outcome, "unknown");
+    assert!(!guidance.retry_safe);
 }
 
 /// The API's name of each check, from which a finding's `rule` is read.
