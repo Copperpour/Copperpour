@@ -667,7 +667,8 @@ pub(super) fn drc_violations_tool() -> ToolDef {
          The output is handy to bundle alongside Gerbers when preparing a build \
          package. For interactive / iterative DRC work, prefer `run_drc` for \
          error/warning counts. \
-         Both report the saved board snapshot checked and whether coverage was complete.",
+         Both report the saved board snapshot checked and whether coverage was complete. \
+         `custom_rules_diagnostic` is set when the project's custom rules cannot be taken as checked.",
         json!({
             "type": "object",
             "properties": {

@@ -42,7 +42,8 @@ pub fn tools() -> Vec<ToolDef> {
              complete configured DRC ruleset; kicad-cli has no per-test selector. \
              `ignored_checks` lists disabled checks; `rules_at_kicad_limit` names each \
              rule whose count reached KiCad's per-rule limit, a floor. Reports the saved \
-             board snapshot checked and whether the requested coverage was complete.",
+             board snapshot checked and whether the requested coverage was complete. \
+             `custom_rules_diagnostic` is set when the project's custom rules cannot be taken as checked.",
             json!({
                 "type": "object",
                 "properties": {

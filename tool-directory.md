@@ -2382,6 +2382,7 @@ Optional `live_board` runs KiCad 11's own DRC on the board open in the PCB Edito
 `rules` filters the summary by exact name (KiCad 11 reports `text_thickness` as `line_width`), and `output` writes the full report.
 An `output` folder that cannot be created or written to (permission, read-only file system, or a file in its place) returns `invalid_argument` before any refill, save, or DRC starts.
 Finding items identify ownership by exact UUID where available.
+`custom_rules_diagnostic` says why a saved-file result cannot be read as checked by the custom rules, as when KiCad cannot parse the `.kicad_dru`, and is otherwise null.
 An unresolved commit can block live sync with `ipc_outcome_unknown` before DRC runs.
 
 #### `set_drc_severity`
@@ -2440,6 +2441,7 @@ Optional `live_board` runs KiCad 11's own DRC on the board open in the PCB Edito
 `output` writes the full report.
 An `output` folder that cannot be created or written to (permission, read-only file system, or a file in its place) returns `invalid_argument` before any refill, save, or DRC starts.
 Finding items identify ownership by exact UUID where available.
+`custom_rules_diagnostic` says why a saved-file result cannot be read as checked by the custom rules, as when KiCad cannot parse the `.kicad_dru`, and is otherwise null.
 An unresolved commit can block live sync with `ipc_outcome_unknown` before DRC runs.
 
 ---

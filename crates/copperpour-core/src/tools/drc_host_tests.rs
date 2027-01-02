@@ -2853,3 +2853,168 @@ async fn served_drc_never_overwrites_or_deletes_existing_drc_json() {
         );
     }
 }
+
+/// A stand-in kicad-cli that does with a rules file what KiCad 10 does: its
+/// report says nothing of one it cannot parse, here any file with the word
+/// `clearanse`, and a probe rule beside a file it loads reports. Each run adds
+/// a line to `runs`, and the files beside a probed board are kept.
+#[cfg(unix)]
+fn rules_cli(seen: &Path) -> std::path::PathBuf {
+    cli::test_support::write_script(
+        seen,
+        "drc-rules",
+        &format!(
+            "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
+             stem=\"${{last%.kicad_pcb}}\"\n\
+             echo run >> '{seen}/runs'\n\
+             found=\n\
+             if grep -q copperpour_probe \"$stem.kicad_dru\" 2>/dev/null; then\n\
+             cp \"$stem.kicad_dru\" '{seen}/probe.kicad_dru'\n\
+             cp \"$stem.kicad_pro\" '{seen}/probe.kicad_pro' 2>/dev/null\n\
+             grep -q clearanse \"$stem.kicad_dru\" || found='{{\"severity\":\"error\",\"type\":\"assertion_failure\",\"description\":\"copperpour_probe\",\"items\":[]}}'\n\
+             fi\n\
+             printf '{{\"violations\":[%s],\"unconnected_items\":[],\"schematic_parity\":[{{\"severity\":\"warning\",\"type\":\"parity\",\"description\":\"parity\",\"items\":[]}}]}}' \"$found\" > \"$out\"\n",
+            seen = seen.display()
+        ),
+        "",
+    )
+}
+
+/// A rules file with a fault, which KiCad never writes.
+#[cfg(unix)]
+const DROPPED_RULES: &str = "(version 1)\n(rule \"typo\"\n  (constraint clearanse (min 1mm)))\n";
+
+/// `board` beside `rules`, checked by the served `tool` with [`rules_cli`]:
+/// the answer, and how often the CLI ran.
+#[cfg(unix)]
+async fn checked_beside(
+    tool: &str,
+    board: &str,
+    rules: &str,
+    project: Option<&str>,
+    extra: Value,
+) -> (Value, usize, tempfile::TempDir, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clock.kicad_pcb");
+    std::fs::write(&path, board).unwrap();
+    std::fs::write(path.with_extension("kicad_dru"), rules).unwrap();
+    if let Some(project) = project {
+        std::fs::write(path.with_extension("kicad_pro"), project).unwrap();
+    }
+    let body = call(tool, &path, "", &rules_cli(seen.path()), extra).await;
+    let runs =
+        std::fs::read_to_string(seen.path().join("runs")).map_or(0, |runs| runs.lines().count());
+    (body, runs, dir, seen)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn served_drc_says_when_kicad_did_not_load_the_custom_rules() {
+    for tool in ["run_drc", "get_drc_violations"] {
+        let out = tempfile::tempdir().unwrap();
+        let output = out.path().join("report.json");
+        let (body, runs, dir, seen) =
+            checked_beside(tool, OLD, DROPPED_RULES, None, json!({"output": output})).await;
+        assert_eq!(body["isError"], false, "{body}");
+        let said = body["custom_rules_diagnostic"].as_str().unwrap();
+        let rules = dir.path().join("clock.kicad_dru");
+        assert!(said.contains(&rules.display().to_string()), "{said}");
+        assert!(said.contains("kicad-cli did not load the file"), "{said}");
+        assert!(
+            said.contains("rule 'typo', line 2: 'clearanse' is not a constraint type"),
+            "{said}"
+        );
+        assert_eq!(body["outcome"]["status"], "partial", "{body}");
+        let report: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(report["custom_rules_diagnostic"], said);
+        assert_eq!(runs, 2, "the check and one probe");
+        assert_eq!(std::fs::read_to_string(&rules).unwrap(), DROPPED_RULES);
+
+        // A report that could not be verified keeps the diagnostic.
+        copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(&output);
+        let board = dir.path().join("clock.kicad_pcb");
+        let failed = call(
+            tool,
+            &board,
+            "",
+            &rules_cli(seen.path()),
+            json!({"output": output}),
+        )
+        .await;
+        assert_eq!(failed["report_publication"], "unverified", "{failed}");
+        assert_eq!(failed["custom_rules_diagnostic"], said);
+    }
+}
+
+/// A text variable is a fault to Copperpour's check and none to KiCad, which
+/// expands it from the project; the probe gets the variables and no other
+/// setting of the project.
+#[cfg(unix)]
+#[tokio::test]
+async fn served_drc_says_nothing_of_rules_kicad_loads_despite_the_check() {
+    let (body, runs, _dir, seen) = checked_beside(
+        "run_drc",
+        OLD,
+        "(version 1)\n(rule \"var\"\n  (constraint clearance (min ${GAP})))\n",
+        Some(r#"{"text_variables":{"GAP":"1mm"},"board":{}}"#),
+        json!({}),
+    )
+    .await;
+    assert_eq!(body["custom_rules_diagnostic"], Value::Null, "{body}");
+    assert_eq!(body["outcome"]["status"], "complete", "{body}");
+    assert_eq!(runs, 2);
+    let project: Value =
+        serde_json::from_slice(&std::fs::read(seen.path().join("probe.kicad_pro")).unwrap())
+            .unwrap();
+    assert_eq!(project, json!({"text_variables":{"GAP":"1mm"}}));
+}
+
+/// No fault, or no item a rule could act on: kicad-cli runs once.
+#[cfg(unix)]
+#[tokio::test]
+async fn served_drc_probes_only_rules_in_doubt() {
+    const NO_ITEMS: &str = "(kicad_pcb (version 20260206))";
+    let sound = "(version 1)\n(rule \"gap\"\n  (constraint clearance (min 1mm)))\n";
+    for (board, rules) in [(OLD, sound), (NO_ITEMS, DROPPED_RULES)] {
+        let (body, runs, _dir, _seen) =
+            checked_beside("run_drc", board, rules, None, json!({})).await;
+        assert_eq!(body["custom_rules_diagnostic"], Value::Null, "{body}");
+        assert_eq!(body["outcome"]["status"], "complete", "{body}");
+        assert_eq!(runs, 1);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn served_drc_probes_without_the_creepage_it_skipped() {
+    let rules = format!("{DROPPED_RULES}(rule \"mains\"\n  (constraint creepage (min 8mm)))\n");
+    let (body, _runs, _dir, seen) =
+        checked_beside("run_drc", OLD, &rules, None, json!({"skip_creepage": true})).await;
+    assert!(body["custom_rules_diagnostic"].is_string(), "{body}");
+    let probed = std::fs::read_to_string(seen.path().join("probe.kicad_dru")).unwrap();
+    assert!(!probed.contains("creepage"), "{probed}");
+}
+
+/// What cannot be checked is said too: rules that cannot be read, and rules
+/// beside a board Copperpour cannot parse.
+#[cfg(unix)]
+#[tokio::test]
+async fn served_drc_says_when_the_custom_rules_cannot_be_checked() {
+    let (body, runs, _dir, _seen) =
+        checked_beside("run_drc", "(kicad_pcb", DROPPED_RULES, None, json!({})).await;
+    let said = body["custom_rules_diagnostic"].as_str().unwrap();
+    assert!(said.contains("it could not be checked"), "{said}");
+    assert_eq!(body["outcome"]["status"], "partial", "{body}");
+    assert_eq!(runs, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen = tempfile::tempdir().unwrap();
+    let board = dir.path().join("clock.kicad_pcb");
+    std::fs::write(&board, OLD).unwrap();
+    std::fs::create_dir(board.with_extension("kicad_dru")).unwrap();
+    let body = call("run_drc", &board, "", &rules_cli(seen.path()), json!({})).await;
+    let said = body["custom_rules_diagnostic"].as_str().unwrap();
+    assert!(said.contains("the file could not be read"), "{said}");
+    assert_eq!(body["outcome"]["status"], "partial", "{body}");
+}
