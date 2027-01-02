@@ -1419,8 +1419,11 @@ fn pad(reference: &str, net: Option<&str>, center: P, outline: Vec<P>, layers: &
         bbox: BBox::of(outline.iter().copied()).unwrap(),
         contact: outline.clone(),
         land_center: center,
+        enclosed: false,
+        flash: Vec::new(),
         outline,
         hole_r: None,
+        slot_r: None,
         stack: None,
     }
 }

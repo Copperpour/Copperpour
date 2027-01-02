@@ -491,7 +491,7 @@ pub(super) fn area_outline(boxes: &[Rect]) -> Vec<Vertex> {
 /// `BuildConvexHull` (`libs/kimath/src/geometry/convex_hull.cpp` 87-131 at
 /// 10.0.8): Andrew's monotone chain over the points sorted by x then y,
 /// collinear points left out, counter-clockwise.
-fn convex_hull(mut points: Vec<Vertex>) -> Vec<Vertex> {
+pub(in crate::tools) fn convex_hull(mut points: Vec<Vertex>) -> Vec<Vertex> {
     if points.len() < 2 {
         return Vec::new();
     }

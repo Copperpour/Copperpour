@@ -3112,6 +3112,28 @@ pub async fn resave_board(cli: &str, board: &Path) -> Result<()> {
     Ok(())
 }
 
+/// KiCAD 10: `pcb drc --refill-zones --save-board <board>`, which refills every
+/// zone of the board and saves it in place (`PCBNEW_JOBS_HANDLER::JobExportDrc`).
+/// kicad-cli saves a refill only after a DRC; its report is discarded.
+pub async fn refill_and_save_board(cli: &str, board: &Path) -> Result<()> {
+    let scratch = tempfile::tempdir().context("create a DRC report directory")?;
+    let report = scratch.path().join("report.json");
+    let args = [
+        "pcb",
+        "drc",
+        "--refill-zones",
+        "--save-board",
+        "--format",
+        "json",
+        "--output",
+        report.to_str().context("temporary DRC path is not UTF-8")?,
+        board.to_str().context("board path is not UTF-8")?,
+    ];
+    let output = run_cli_captured(cli, &args, long_timeout()).await?;
+    read_temporary_report("DRC", &report, &output).await?;
+    Ok(())
+}
+
 /// KiCAD 10: `pcb export dxf --output <dir> [--layers <csv>] --mode-multi <input>`
 ///
 /// `--layers` takes a single comma-separated value, the same as every PCB

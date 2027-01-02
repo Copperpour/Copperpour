@@ -79,6 +79,7 @@ pub fn tools() -> Vec<ToolDef> {
         super::drc_exclusions::tool(),
         super::drc_exclusion_edit::add_tool(),
         super::drc_exclusion_edit::remove_tool(),
+        super::pcb_zone_stitching::reference_planes_tool(),
         super::net_lengths::tool(),
         tool!(
             "check_clearance",

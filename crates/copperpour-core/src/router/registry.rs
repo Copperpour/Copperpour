@@ -209,7 +209,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "verification",
-        description: "DRC, its violations, exclusions and checks' severities, net lengths, clearance checks (ERC is in sch_export; design rules are in pcb_rules)",
+        description: "DRC, its violations, exclusions and checks' severities, net lengths, reference planes, clearance checks (ERC is in sch_export; design rules are in pcb_rules)",
         category: "verification",
     },
     ToolsetMeta {

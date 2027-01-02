@@ -413,7 +413,7 @@ fn round(mm: f64) -> f64 {
     (mm * 1e4).round() / 1e4
 }
 
-fn quoted(names: &[&str]) -> String {
+pub(super) fn quoted(names: &[&str]) -> String {
     names
         .iter()
         .map(|name| format!("'{name}'"))
