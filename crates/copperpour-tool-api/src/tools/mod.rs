@@ -237,47 +237,10 @@ pub fn close_input_schema(schema: &mut Value) {
     }
 }
 
-// Implement Debug manually because handler is not Debug
 #[cfg(test)]
-mod input_record_policy_tests {
-    use super::*;
-    use serde_json::json;
+mod input_record_policy_tests;
 
-    #[test]
-    fn schema_policy_preserves_defaults_examples_and_explicit_maps() {
-        let data = json!({"type": "object", "properties": {"user": "data"}});
-        let mut schema = json!({
-            "type": "object", "default": data, "examples": [data],
-            "properties": {
-                "value": {},
-                "map": {"type": "object", "additionalProperties": true},
-                "typed_map": {"type": "object", "additionalProperties": {
-                    "type": "object", "properties": {"x": {"type": "number"}}
-                }},
-                "records": {"type": "array", "items": {"oneOf": [{
-                    "type": "object", "properties": {"x": {"type": "number"}}
-                }]}}
-            }
-        });
-        close_input_schema(&mut schema);
-        assert_eq!(schema["default"], data);
-        assert_eq!(schema["examples"], json!([data]));
-        assert_eq!(schema["properties"]["value"], json!({}));
-        assert_eq!(schema["properties"]["map"]["additionalProperties"], true);
-        assert_eq!(
-            schema["properties"]["typed_map"]["additionalProperties"]["additionalProperties"],
-            false
-        );
-        assert_eq!(
-            schema["properties"]["records"]["items"]["oneOf"][0]["additionalProperties"],
-            false
-        );
-        let sealed = schema.clone();
-        close_input_schema(&mut schema);
-        assert_eq!(schema, sealed, "catalogue reconstruction is idempotent");
-    }
-}
-
+// Implement Debug manually because handler is not Debug
 impl std::fmt::Debug for ToolDef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolDef")
@@ -749,40 +712,7 @@ pub fn placed_references(path: &std::path::Path) -> Vec<(String, String, Vec<Str
 }
 
 #[cfg(test)]
-mod query_cache_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn miss_on_unknown_key() {
-        let cache = QueryCache::new(std::time::Duration::from_secs(60));
-        assert!(cache.get("nope").is_none());
-    }
-
-    #[test]
-    fn put_then_get_roundtrips() {
-        let cache = QueryCache::new(std::time::Duration::from_secs(60));
-        cache.put("key".to_string(), json!({ "count": 3 }));
-        assert_eq!(cache.get("key"), Some(json!({ "count": 3 })));
-    }
-
-    #[test]
-    fn entry_expires_after_ttl() {
-        let cache = QueryCache::new(std::time::Duration::from_millis(10));
-        cache.put("key".to_string(), json!("value"));
-        assert_eq!(cache.get("key"), Some(json!("value")));
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(cache.get("key").is_none());
-    }
-
-    #[test]
-    fn put_overwrites_existing_entry() {
-        let cache = QueryCache::new(std::time::Duration::from_secs(60));
-        cache.put("key".to_string(), json!("first"));
-        cache.put("key".to_string(), json!("second"));
-        assert_eq!(cache.get("key"), Some(json!("second")));
-    }
-}
+mod query_cache_tests;
 
 // ─── Helper macro for defining tools ─────────────────────────────────────────
 
@@ -1927,66 +1857,7 @@ pub fn ipc_target_error_result(error: &copperpour_ipc::BoardTargetError) -> Call
 }
 
 #[cfg(test)]
-mod ipc_target_error_tests {
-    use super::*;
-
-    #[test]
-    fn ipc_document_target_failures_keep_distinct_structured_kinds() {
-        let cases = [
-            (
-                copperpour_ipc::BoardTargetError::NoOpenDocuments {
-                    requested: "target.kicad_pcb".to_string(),
-                },
-                "wrong_document",
-            ),
-            (
-                copperpour_ipc::BoardTargetError::WrongDocument {
-                    requested: "target.kicad_pcb".to_string(),
-                    open_documents: vec!["other.kicad_pcb".to_string()],
-                },
-                "wrong_document",
-            ),
-            (
-                copperpour_ipc::BoardTargetError::AmbiguousDocument {
-                    requested: "target.kicad_pcb".to_string(),
-                    candidates: vec!["target.kicad_pcb".to_string(); 2],
-                },
-                "ambiguous_target",
-            ),
-            (
-                copperpour_ipc::BoardTargetError::StaleDocument {
-                    requested: "target.kicad_pcb".to_string(),
-                    previously_bound: "target.kicad_pcb".to_string(),
-                    open_documents: vec!["other.kicad_pcb".to_string()],
-                },
-                "stale_target",
-            ),
-            (
-                copperpour_ipc::BoardTargetError::UnresolvedDocumentIdentities {
-                    requested: "target.kicad_pcb".to_string(),
-                    reasons: vec!["unidentified document".to_string()],
-                },
-                "ambiguous_open_board",
-            ),
-            (
-                copperpour_ipc::BoardTargetError::UnresolvedTransport {
-                    reason: copperpour_ipc::UnreachableReason::AccessDenied,
-                    message: "Permission denied".into(),
-                },
-                "editor_unavailable",
-            ),
-        ];
-
-        for (error, expected_kind) in cases {
-            let result = ipc_target_error_result(&error);
-            assert!(result.is_error);
-            assert_eq!(
-                crate::mcp::error::extract_error_kind(&result).as_deref(),
-                Some(expected_kind)
-            );
-        }
-    }
-}
+mod ipc_target_error_tests;
 
 // ─── Argument helpers ─────────────────────────────────────────────────────────
 
@@ -3953,73 +3824,7 @@ impl<'a, T> BoundedList<'a, T> {
 }
 
 #[cfg(test)]
-mod bounded_list_tests {
-    use super::BoundedList;
-
-    #[test]
-    fn bounded_response_limit_accepts_integral_numbers_and_refuses_bad_direct_calls() {
-        for (args, expected) in [
-            (serde_json::json!({}), 50),
-            (serde_json::json!({"limit":0}), 0),
-            (serde_json::json!({"limit":1.0}), 1),
-            (serde_json::json!({"limit": u64::MAX}), usize::MAX),
-        ] {
-            assert_eq!(super::response_limit(&args, 50).unwrap(), expected);
-        }
-        for limit in [
-            serde_json::json!(-1),
-            serde_json::json!(1.5),
-            serde_json::json!(null),
-            serde_json::json!("1"),
-            serde_json::json!(true),
-        ] {
-            assert!(super::response_limit(&serde_json::json!({"limit": limit}), 50).is_err());
-        }
-    }
-
-    #[test]
-    fn a_list_over_its_limit_shows_the_first_entries_and_counts_them_all() {
-        assert_eq!(
-            BoundedList::new(&[1, 2, 3], 2),
-            BoundedList {
-                count: 3,
-                shown: 2,
-                truncated: true,
-                items: &[1, 2],
-            }
-        );
-    }
-
-    #[test]
-    fn a_list_within_its_limit_is_shown_whole() {
-        for limit in [3, 4, usize::MAX] {
-            assert_eq!(
-                BoundedList::new(&[1, 2, 3], limit),
-                BoundedList {
-                    count: 3,
-                    shown: 3,
-                    truncated: false,
-                    items: &[1, 2, 3],
-                },
-                "limit {limit}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_limit_of_zero_shows_only_the_count() {
-        assert_eq!(
-            BoundedList::new(&[1, 2, 3], 0),
-            BoundedList {
-                count: 3,
-                shown: 0,
-                truncated: true,
-                items: &[],
-            }
-        );
-        assert!(!BoundedList::<i32>::new(&[], 0).truncated);
-    }
-}
+mod bounded_list_tests;
 
 // ─── Schematic text helpers ──────────────────────────────────────────────────
 
@@ -4070,113 +3875,10 @@ pub fn find_all_symbol_instance_blocks(content: &str, reference: &str) -> Vec<(u
 }
 
 #[cfg(test)]
-mod symbol_block_tests {
-    use super::*;
-
-    /// Instance blocks as eeschema writes them: tab-indented, and preceded by a
-    /// lib_symbols definition carrying its own Reference property.
-    const EESCHEMA_STYLE: &str = "(kicad_sch\n\t(lib_symbols\n\t\t(symbol \"Device:R\"\n\t\t\t(property \"Reference\" \"R\"\n\t\t\t\t(at 2.032 0 90)\n\t\t\t)\n\t\t)\n\t)\n\t(symbol\n\t\t(lib_id \"Device:R\")\n\t\t(at 100 80 0)\n\t\t(property \"Reference\" \"R1\"\n\t\t\t(at 102 78 0)\n\t\t)\n\t\t(property \"Value\" \"10k\"\n\t\t\t(at 102 82 0)\n\t\t)\n\t)\n)\n";
-
-    /// Same shape, two-space indented, as this crate's writer emits.
-    const COPPERPOUR_STYLE: &str = "(kicad_sch\n  (lib_symbols\n    (symbol \"Device:R\"\n      (property \"Reference\" \"R\"\n        (at 2.032 0 90)\n      )\n    )\n  )\n  (symbol\n    (lib_id \"Device:R\")\n    (at 100 80 0)\n    (property \"Reference\" \"R1\"\n      (at 102 78 0)\n    )\n  )\n)\n";
-
-    #[test]
-    fn finds_instance_in_tab_indented_file() {
-        let (start, end) = find_symbol_instance_block(EESCHEMA_STYLE, "R1").expect("R1 block");
-        let block = &EESCHEMA_STYLE[start..end];
-        assert!(block.starts_with("(symbol"));
-        assert!(block.contains("(lib_id \"Device:R\")"));
-        assert!(block.contains("\"R1\""));
-        assert!(
-            block.contains("\"10k\""),
-            "block must span the whole symbol"
-        );
-    }
-
-    #[test]
-    fn finds_instance_in_space_indented_file() {
-        let (start, end) = find_symbol_instance_block(COPPERPOUR_STYLE, "R1").expect("R1 block");
-        assert!(COPPERPOUR_STYLE[start..end].contains("(lib_id \"Device:R\")"));
-    }
-
-    #[test]
-    fn library_definition_is_not_mistaken_for_an_instance() {
-        // A hand-authored library whose default Reference matches a placed
-        // instance's designator must not shadow the instance.
-        let sch = "(kicad_sch\n\t(lib_symbols\n\t\t(symbol \"Custom:Thing\"\n\t\t\t(property \"Reference\" \"U1\"\n\t\t\t\t(at 0 0 0)\n\t\t\t)\n\t\t)\n\t)\n\t(symbol\n\t\t(lib_id \"Custom:Thing\")\n\t\t(property \"Reference\" \"U1\"\n\t\t\t(at 5 5 0)\n\t\t)\n\t)\n)\n";
-        let (start, end) = find_symbol_instance_block(sch, "U1").expect("instance");
-        assert!(
-            sch[start..end].contains("(lib_id "),
-            "must skip the lib_symbols definition and return the placed instance"
-        );
-    }
-
-    #[test]
-    fn unknown_reference_is_none() {
-        assert!(find_symbol_instance_block(EESCHEMA_STYLE, "R99").is_none());
-    }
-
-    #[test]
-    fn reference_prefix_does_not_match_longer_designator() {
-        // "R1" must not match the R12 instance.
-        let sch = "(kicad_sch\n\t(symbol\n\t\t(lib_id \"Device:R\")\n\t\t(property \"Reference\" \"R12\"\n\t\t\t(at 1 1 0)\n\t\t)\n\t)\n)\n";
-        assert!(find_symbol_instance_block(sch, "R1").is_none());
-    }
-
-    #[test]
-    fn lib_symbol_name_unescapes_quotes_and_backslashes() {
-        assert_eq!(
-            lib_symbol_name("(symbol \"Lib:A\\\"B\" (in_bom yes))").as_deref(),
-            Some("Lib:A\"B")
-        );
-        assert_eq!(
-            lib_symbol_name("(symbol\n\t\"Lib:A\\\\nB\" (in_bom yes))").as_deref(),
-            Some("Lib:A\\nB")
-        );
-    }
-}
+mod symbol_block_tests;
 
 #[cfg(test)]
-mod arg_helper_tests {
-    use super::*;
-    use crate::mcp::error::extract_error_kind;
-    use serde_json::json;
-
-    #[test]
-    fn require_str_missing_produces_structured_invalid_argument() {
-        let args = json!({});
-        let err = require_str(&args, "path").expect_err("should fail");
-        assert!(err.is_error);
-        assert_eq!(
-            extract_error_kind(&err).as_deref(),
-            Some("invalid_argument")
-        );
-        // The body carries the field name so clients can branch.
-        let body = match &err.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => text.clone(),
-            _ => panic!(),
-        };
-        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(parsed["error"]["field"], "path");
-    }
-
-    #[test]
-    fn require_f64_non_number_produces_structured_invalid_argument() {
-        let args = json!({ "x": "not a number" });
-        let err = require_f64(&args, "x").expect_err("should fail");
-        assert_eq!(
-            extract_error_kind(&err).as_deref(),
-            Some("invalid_argument")
-        );
-    }
-
-    #[test]
-    fn require_str_present_returns_value() {
-        let args = json!({ "name": "ok" });
-        let v = require_str(&args, "name").expect("should parse");
-        assert_eq!(v, "ok");
-    }
-}
+mod arg_helper_tests;
 
 // ─── KiCAD config directory detection ────────────────────────────────────────
 
@@ -4272,114 +3974,7 @@ fn kicad_config_base() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(test)]
-mod kicad_config_dir_tests {
-    use super::{choose_kicad_config_base, select_kicad_config_dir};
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
-
-    #[test]
-    fn an_absolute_kicad_config_home_wins() {
-        let home = tempfile::tempdir().unwrap();
-        let platform = PathBuf::from("/platform/kicad");
-        assert_eq!(
-            choose_kicad_config_base(Some(home.path().as_os_str()), Some(platform)),
-            Some(home.path().to_path_buf())
-        );
-        assert_eq!(
-            choose_kicad_config_base(Some(home.path().as_os_str()), None),
-            Some(home.path().to_path_buf())
-        );
-    }
-
-    #[test]
-    fn a_relative_or_unset_kicad_config_home_is_ignored() {
-        let platform = tempfile::tempdir().unwrap().path().join("kicad");
-        for config_home in [
-            Some(OsStr::new("relative/kicad")),
-            Some(OsStr::new("")),
-            None,
-        ] {
-            assert_eq!(
-                choose_kicad_config_base(config_home, Some(platform.clone())),
-                Some(platform.clone())
-            );
-        }
-        assert_eq!(
-            choose_kicad_config_base(Some(OsStr::new("relative/kicad")), None),
-            None
-        );
-    }
-
-    fn base_with(dirs: &[&str]) -> tempfile::TempDir {
-        let base = tempfile::tempdir().unwrap();
-        for dir in dirs {
-            std::fs::create_dir_all(base.path().join(dir)).unwrap();
-        }
-        base
-    }
-
-    #[test]
-    fn a_stable_dir_alone_is_selected() {
-        let base = base_with(&["9.0", "10.0"]);
-        assert_eq!(
-            select_kicad_config_dir(base.path(), None),
-            base.path().join("10.0")
-        );
-    }
-
-    #[test]
-    fn a_nightly_dir_beats_an_older_stable_dir() {
-        let base = base_with(&["10.0", "10.99", "9.0"]);
-        assert_eq!(
-            select_kicad_config_dir(base.path(), None),
-            base.path().join("10.99")
-        );
-    }
-
-    #[test]
-    fn the_running_version_is_used_with_or_without_its_dir() {
-        let base = base_with(&["10.0", "10.99"]);
-        for (running, dir) in [((10, 0), "10.0"), ((10, 99), "10.99"), ((9, 0), "9.0")] {
-            assert_eq!(
-                select_kicad_config_dir(base.path(), Some(running)),
-                base.path().join(dir)
-            );
-        }
-    }
-
-    #[test]
-    fn the_next_major_beats_the_nightly() {
-        let base = base_with(&["10.99", "11.0"]);
-        assert_eq!(
-            select_kicad_config_dir(base.path(), None),
-            base.path().join("11.0")
-        );
-    }
-
-    #[test]
-    fn non_version_names_and_files_are_ignored() {
-        let base = base_with(&["9.0", "99", "10.0.bak", "colors", "11.x", "v12.0"]);
-        std::fs::write(base.path().join("12.0"), "not a dir").unwrap();
-        assert_eq!(
-            select_kicad_config_dir(base.path(), None),
-            base.path().join("9.0")
-        );
-    }
-
-    #[test]
-    fn an_empty_or_missing_base_falls_back_to_10_0() {
-        let base = base_with(&[]);
-        assert_eq!(
-            select_kicad_config_dir(base.path(), None),
-            base.path().join("10.0")
-        );
-        let missing = base.path().join("missing");
-        assert_eq!(
-            select_kicad_config_dir(&missing, None),
-            missing.join("10.0")
-        );
-    }
-}
+mod kicad_config_dir_tests;
 
 // ─── lib_symbols embedding ──────────────────────────────────────────────────
 
