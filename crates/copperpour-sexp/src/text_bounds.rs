@@ -747,24 +747,39 @@ pub fn library_text_bounds_with_pen(
     Ok(Some(moved(bounds, anchor.0, anchor.1, 0.0)))
 }
 
-/// Plot a non-symbol field at its saved position. The offset is used for
-/// global labels, whose fields follow the same offset as their main text.
-pub fn saved_field_bounds(
-    node: &SexpNode,
-    offset: (f64, f64),
-    sheet_file: bool,
-) -> Result<Option<SymbolBounds>, &'static str> {
-    saved_field_bounds_with_plot(node, offset, sheet_file, TextPlot::default())
+// Across all 45 KiCad 10.0.9 locales, the translated `File: ` prefix on a
+// hierarchical sheet's `Sheetfile` field spans:
+// - travel from 1.18 em (`ko`, `파일: `) to 8.04 em (`ta`, `கோப்பு: `) /
+//   7.37 em (`fi`, `Tiedosto: `);
+// - left stroke bearing from 2/21 (`el`, `fi`, `zh_CN`) to 5/21 (`en`, `de`,
+//   `ro`, `ta`);
+// - vertical reach up to 23/21 above baseline (`zh_CN`, `zh_TW`) and 10/21
+//   below (`ro`, `Fișier:`).
+//
+// The envelope below leaves headroom on every side.
+const MAX_SHEET_FILE_PREFIX_TRAVEL: f64 = 12.0;
+const MIN_SHEET_FILE_PREFIX_LEFT: f64 = 0.0;
+const MAX_SHEET_FILE_PREFIX_LEFT: f64 = 5.0 / 21.0;
+const MAX_SHEET_FILE_PREFIX_TOP: f64 = 24.0 / 21.0;
+const MAX_SHEET_FILE_PREFIX_FOOT: f64 = 12.0 / 21.0;
+
+/// Bounds for a hierarchical sheet's `Sheetfile` (or KiCad 6 `Sheet file`)
+/// field.
+///
+/// When `(show_name yes)` is set, KiCad renders `Sheetfile: <value>` in every
+/// language, so `exact` is `true` and `guaranteed == Some(possible)`.
+/// Otherwise KiCad translates the `File: ` prefix into its UI language, so
+/// `guaranteed` covers only the ink assured regardless of translation (or
+/// `None` when the value has no ink) and `possible` covers the bounded prefix
+/// envelope.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetFileFieldBounds {
+    pub exact: bool,
+    pub guaranteed: Option<SymbolBounds>,
+    pub possible: SymbolBounds,
 }
 
-/// Like [`saved_field_bounds`], applying the project's text pen and overbar
-/// offset ratio from `plot`.
-pub fn saved_field_bounds_with_plot(
-    node: &SexpNode,
-    offset: (f64, f64),
-    sheet_file: bool,
-    plot: TextPlot,
-) -> Result<Option<SymbolBounds>, &'static str> {
+fn parse_saved_field(node: &SexpNode) -> Result<Option<(&str, &str)>, &'static str> {
     if matches!(node.get(1), Some(SexpNode::Atom(a)) if a == "private")
         || flag(node, "hide")
         || node.find("effects").is_some_and(|e| flag(e, "hide"))
@@ -779,10 +794,38 @@ pub fn saved_field_bounds_with_plot(
         .get(2)
         .and_then(SexpNode::as_str)
         .ok_or("invalid_field")?;
+    Ok(Some((name, value)))
+}
+
+fn parse_field_placement(node: &SexpNode) -> Result<(f64, f64, f64), &'static str> {
+    let (x, y, a) = parse_at(node).ok_or("invalid_field_position")?;
+    if ![x, y, a].into_iter().all(f64::is_finite) {
+        return Err("invalid_field_position");
+    }
+    Ok((x, y, a))
+}
+
+/// Plot a non-symbol field at its saved position. The offset is used for
+/// global labels, whose fields follow the same offset as their main text.
+pub fn saved_field_bounds(
+    node: &SexpNode,
+    offset: (f64, f64),
+) -> Result<Option<SymbolBounds>, &'static str> {
+    saved_field_bounds_with_plot(node, offset, TextPlot::default())
+}
+
+/// Like [`saved_field_bounds`], applying the project's text pen and overbar
+/// offset ratio from `plot`.
+pub fn saved_field_bounds_with_plot(
+    node: &SexpNode,
+    offset: (f64, f64),
+    plot: TextPlot,
+) -> Result<Option<SymbolBounds>, &'static str> {
+    let Some((name, value)) = parse_saved_field(node)? else {
+        return Ok(None);
+    };
     let text = if flag(node, "show_name") {
         format!("{name}: {}", unescape(value))
-    } else if sheet_file {
-        format!("File: {}", unescape(value))
     } else {
         unescape(value)
     };
@@ -790,10 +833,7 @@ pub fn saved_field_bounds_with_plot(
         return Ok(None);
     }
     checked_text(&text, node)?;
-    let (x, y, a) = parse_at(node).ok_or("invalid_field_position")?;
-    if ![x, y, a].into_iter().all(f64::is_finite) {
-        return Err("invalid_field_position");
-    }
+    let (x, y, a) = parse_field_placement(node)?;
     let style = TextStyle::with_pen(node, plot.default_pen, true);
     let bounds = style.drawn(&Drawn::of(&text), style.vertical, plot.overbar_ratio);
     Ok(Some(moved(
@@ -802,6 +842,139 @@ pub fn saved_field_bounds_with_plot(
         y + offset.1,
         0.0,
     )))
+}
+
+/// Measure a hierarchical sheet's `Sheetfile` (or KiCad 6 `Sheet file`) field
+/// without assuming KiCad's UI language when `(show_name no)` is set, applying
+/// the project's text pen and overbar offset ratio from `plot`.
+pub fn sheet_file_field_bounds(
+    node: &SexpNode,
+    plot: TextPlot,
+) -> Result<Option<SheetFileFieldBounds>, &'static str> {
+    let Some((name, value)) = parse_saved_field(node)? else {
+        return Ok(None);
+    };
+    if flag(node, "show_name") {
+        // KiCad 10 normalizes legacy `"Sheet file"` to `"Sheetfile"` in every language.
+        let shown_name = if name == "Sheet file" {
+            "Sheetfile"
+        } else {
+            name
+        };
+        let text = format!("{shown_name}: {}", unescape(value));
+        checked_text(&text, node)?;
+        let (x, y, a) = parse_field_placement(node)?;
+        let style = TextStyle::with_pen(node, plot.default_pen, true);
+        let bounds = moved(
+            turned(
+                style.drawn(&Drawn::of(&text), style.vertical, plot.overbar_ratio),
+                if is_vertical(a) { 90.0 } else { 0.0 },
+            ),
+            x,
+            y,
+            0.0,
+        );
+        return Ok(Some(SheetFileFieldBounds {
+            exact: true,
+            guaranteed: Some(bounds),
+            possible: bounds,
+        }));
+    }
+
+    let value_text = unescape(value);
+    checked_text(&value_text, node)?;
+    let (x, y, a) = parse_field_placement(node)?;
+    let style = TextStyle::with_pen(node, plot.default_pen, true);
+    let drawn = Drawn::of(&value_text);
+    let has_value_ink = drawn.chars.iter().any(|(c, _, _)| *c != ' ') || drawn.overbar();
+    let (w, h, s) = (style.width, style.height, style.stroke);
+    let baseline = style.baseline(style.vertical);
+    let v_travel = drawn.travel();
+    let (v_first, v_last) = drawn.ink();
+    let (v_top, v_foot) = if has_value_ink {
+        drawn.reach(plot.overbar_ratio)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let (possible_min_x, possible_max_x, guaranteed_x) = match style.horizontal {
+        Justify::Start => {
+            let origin = s / 1.52;
+            let min_left = if has_value_ink {
+                v_first.min(MIN_SHEET_FILE_PREFIX_LEFT)
+            } else {
+                MIN_SHEET_FILE_PREFIX_LEFT
+            };
+            let max_right = MAX_SHEET_FILE_PREFIX_TRAVEL + if has_value_ink { v_last } else { 0.0 };
+            let guaranteed = has_value_ink.then_some((
+                origin + v_first.max(MAX_SHEET_FILE_PREFIX_LEFT) * w - s / 2.0,
+                origin + v_last * w + s / 2.0,
+            ));
+            (
+                origin + min_left * w - s / 2.0,
+                origin + max_right * w + s / 2.0,
+                guaranteed.filter(|(min_x, max_x)| min_x <= max_x),
+            )
+        }
+        Justify::End => {
+            let origin_off = -s / 1.52;
+            let mut min_left =
+                -(MAX_SHEET_FILE_PREFIX_TRAVEL + v_travel) + MIN_SHEET_FILE_PREFIX_LEFT;
+            let max_right = -v_travel + if has_value_ink { v_last.max(0.0) } else { 0.0 };
+            if has_value_ink {
+                min_left = min_left.min(-v_travel + v_first);
+            }
+            let guaranteed = has_value_ink.then_some((
+                origin_off + (-v_travel + v_first) * w - s / 2.0,
+                origin_off + (-v_travel + v_last) * w + s / 2.0,
+            ));
+            (
+                origin_off + min_left * w - s / 2.0,
+                origin_off + max_right * w + s / 2.0,
+                guaranteed,
+            )
+        }
+        Justify::Center => {
+            let mut min_left =
+                -(MAX_SHEET_FILE_PREFIX_TRAVEL + v_travel) / 2.0 + MIN_SHEET_FILE_PREFIX_LEFT;
+            let max_right = (MAX_SHEET_FILE_PREFIX_TRAVEL - v_travel) / 2.0
+                + if has_value_ink { v_last.max(0.0) } else { 0.0 };
+            if has_value_ink {
+                min_left = min_left.min(-v_travel / 2.0 + v_first);
+            }
+            let guaranteed = has_value_ink.then_some((
+                (-v_travel / 2.0 + v_first.max(MAX_SHEET_FILE_PREFIX_LEFT)) * w - s / 2.0,
+                (-v_travel / 2.0 + v_last) * w + s / 2.0,
+            ));
+            (
+                min_left * w - s / 2.0,
+                max_right * w + s / 2.0,
+                guaranteed.filter(|(min_x, max_x)| min_x <= max_x),
+            )
+        }
+    };
+
+    let rotation = if is_vertical(a) { 90.0 } else { 0.0 };
+    let place = |b: SymbolBounds| moved(turned(b, rotation), x, y, 0.0);
+    let possible = place(SymbolBounds {
+        min_x: possible_min_x,
+        min_y: baseline - v_top.max(MAX_SHEET_FILE_PREFIX_TOP) * h - s / 2.0,
+        max_x: possible_max_x,
+        max_y: baseline + v_foot.max(MAX_SHEET_FILE_PREFIX_FOOT) * h + s / 2.0,
+    });
+    let guaranteed = guaranteed_x.map(|(min_x, max_x)| {
+        place(SymbolBounds {
+            min_x,
+            min_y: baseline - v_top * h - s / 2.0,
+            max_x,
+            max_y: baseline + v_foot * h + s / 2.0,
+        })
+    });
+    Ok(Some(SheetFileFieldBounds {
+        exact: false,
+        guaranteed,
+        possible,
+    }))
 }
 
 /// How KiCad draws a symbol field on the sheet (`"horizontal"` or
@@ -2951,7 +3124,6 @@ mod tests {
         let sf_got = saved_field_bounds_with_plot(
             &small_field,
             (0.0, 0.0),
-            false,
             TextPlot {
                 default_pen: 12.0 * 0.0254,
                 overbar_ratio: DEFAULT_OVERBAR_OFFSET_RATIO,
@@ -2978,7 +3150,6 @@ mod tests {
             let got = saved_field_bounds_with_plot(
                 &sh_field,
                 (0.0, 0.0),
-                false,
                 TextPlot {
                     default_pen: mils * 0.0254,
                     overbar_ratio: ratio,
@@ -3023,14 +3194,10 @@ mod tests {
             r#"(property "Value" "AB" (at 80 50 0) (effects (font (size 1.27 1.27) (thickness 0.01)) (justify left)))"#,
         )
         .unwrap();
-        let sfe_got = saved_field_bounds_with_plot(
-            &small_field_explicit,
-            (0.0, 0.0),
-            false,
-            TextPlot::default(),
-        )
-        .unwrap()
-        .unwrap();
+        let sfe_got =
+            saved_field_bounds_with_plot(&small_field_explicit, (0.0, 0.0), TextPlot::default())
+                .unwrap()
+                .unwrap();
         assert!(
             ((sfe_got.max_y - sfe_got.min_y) - (1.27 + DEFAULT_PLOT_MIN_PEN_MM)).abs() < 0.01,
             "explicit 0.01 thickness field should floor to 0.0847: {sfe_got:?}"
@@ -3181,5 +3348,286 @@ mod tests {
         .unwrap();
         let flag = directive_flag_with_pen(&dir_flag, 12.0 * 0.0254).unwrap();
         assert!((flag.stroke_radius - 0.1524).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sheet_file_field_bounds_enclose_all_observed_kicad_10_0_9_locales() {
+        let fixture =
+            include_str!("../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch");
+        let sheet_file_node = |source: &str| {
+            let tree = parse_sexp(source).unwrap();
+            let sheet = tree.find("sheet").unwrap();
+            sheet
+                .find_all("property")
+                .into_iter()
+                .find(|p| {
+                    matches!(
+                        p.get(1).and_then(SexpNode::as_str),
+                        Some("Sheetfile" | "Sheet file")
+                    )
+                })
+                .unwrap()
+                .clone()
+        };
+        let contains = |outer: SymbolBounds, inner: [f64; 4]| {
+            outer.min_x <= inner[0] + 0.005
+                && outer.min_y <= inner[1] + 0.005
+                && outer.max_x >= inner[2] - 0.005
+                && outer.max_y >= inner[3] - 0.005
+        };
+        let inside = |inner: SymbolBounds, outer: [f64; 4]| {
+            inner.min_x >= outer[0] - 0.005
+                && inner.min_y >= outer[1] - 0.005
+                && inner.max_x <= outer[2] + 0.005
+                && inner.max_y <= outer[3] + 0.005
+        };
+        let near4 = |a: SymbolBounds, b: [f64; 4]| {
+            (a.min_x - b[0]).abs() < 0.005
+                && (a.min_y - b[1]).abs() < 0.005
+                && (a.max_x - b[2]).abs() < 0.005
+                && (a.max_y - b[3]).abs() < 0.005
+        };
+
+        // Full filename at default (121.92, 114.935, 0), left top.
+        let full = sheet_file_field_bounds(&sheet_file_node(fixture), TextPlot::default())
+            .unwrap()
+            .unwrap();
+        assert!(!full.exact);
+        let guaranteed = full.guaranteed.unwrap();
+        for (lang, plotted) in [
+            ("ko", [122.1859, 114.9112, 163.4617, 116.757]),
+            ("da", [122.2463, 114.9112, 165.8203, 116.757]),
+            ("en", [122.2463, 114.9112, 166.9089, 116.757]),
+            ("de", [122.2463, 114.9112, 168.2998, 116.757]),
+            ("fi", [122.0649, 114.9112, 171.3235, 116.757]),
+            ("ro", [122.2463, 114.9112, 168.6628, 116.8779]),
+            ("zh_CN", [122.0649, 114.7298, 167.2113, 116.757]),
+            ("ta", [122.2463, 114.9112, 172.1701, 116.757]),
+        ] {
+            assert!(
+                contains(full.possible, plotted),
+                "{lang}: {:?} vs {plotted:?}",
+                full.possible
+            );
+            assert!(
+                inside(guaranteed, plotted),
+                "{lang}: {guaranteed:?} vs {plotted:?}"
+            );
+        }
+
+        // Empty filename still draws the localized prefix; guaranteed is None.
+        let empty_src = fixture.replace("rigid_block_move_child_kicad10.kicad_sch", "");
+        let empty = sheet_file_field_bounds(&sheet_file_node(&empty_src), TextPlot::default())
+            .unwrap()
+            .unwrap();
+        assert!(!empty.exact);
+        assert!(empty.guaranteed.is_none());
+        // Verify exact 12.0 em outer travel on empty value (origin 121.92 + 0.1524/1.52 + 12.0*1.27 + 0.0762).
+        assert!((empty.possible.max_x - 137.3365).abs() < 0.005, "{empty:?}");
+        for (lang, plotted) in [
+            ("en", [122.2463, 114.9112, 125.9064, 116.3336]),
+            ("de", [122.2463, 114.9112, 127.2973, 116.3336]),
+            ("ro", [122.2463, 114.9112, 127.6603, 116.8779]),
+            ("ta", [122.2463, 114.9112, 131.1676, 116.3336]),
+        ] {
+            assert!(
+                contains(empty.possible, plotted),
+                "empty {lang}: {:?} vs {plotted:?}",
+                empty.possible
+            );
+        }
+
+        // Under Start justify, "I" (v_first = v_last = 5/21) clamps guaranteed to one stroke width.
+        let narrow_src = fixture.replace("rigid_block_move_child_kicad10.kicad_sch", "I");
+        let narrow = sheet_file_field_bounds(&sheet_file_node(&narrow_src), TextPlot::default())
+            .unwrap()
+            .unwrap();
+        let g = narrow.guaranteed.unwrap();
+        assert!(
+            (g.max_x - g.min_x - DEFAULT_LINE_WIDTH_MM).abs() < 0.001,
+            "{g:?}"
+        );
+
+        // show_name yes draws "Sheetfile: <name>" verbatim in every language, including KiCad 6 "Sheet file".
+        let shown_src = fixture.replace(
+            "(property \"Sheetfile\" \"rigid_block_move_child_kicad10.kicad_sch\"\n\t\t\t(at 121.92 114.935 0)\n\t\t\t(show_name no)",
+            "(property \"Sheetfile\" \"rigid_block_move_child_kicad10.kicad_sch\"\n\t\t\t(at 121.92 114.935 0)\n\t\t\t(show_name yes)",
+        );
+        let k6_shown_src = shown_src.replace("(property \"Sheetfile\"", "(property \"Sheet file\"");
+        for src in [&shown_src, &k6_shown_src] {
+            let b = sheet_file_field_bounds(&sheet_file_node(src), TextPlot::default())
+                .unwrap()
+                .unwrap();
+            assert!(b.exact);
+            assert_eq!(b.guaranteed, Some(b.possible));
+            assert!(
+                near4(b.possible, [122.1859, 114.9112, 171.8074, 116.757]),
+                "{b:?}"
+            );
+        }
+
+        // Hidden returns Ok(None).
+        let hidden_src = fixture.replace(
+            "(show_name no)\n\t\t\t(do_not_autoplace no)\n\t\t\t(effects",
+            "(show_name no)\n\t\t\t(hide yes)\n\t\t\t(do_not_autoplace no)\n\t\t\t(effects",
+        );
+        assert_eq!(
+            sheet_file_field_bounds(&sheet_file_node(&hidden_src), TextPlot::default()),
+            Ok(None)
+        );
+
+        // Justifications right/center and vertical 90° against KiCad 10.0.9 "child.kicad_sch" plots.
+        let child_src = fixture.replace(
+            "rigid_block_move_child_kicad10.kicad_sch",
+            "child.kicad_sch",
+        );
+        for (angle, justify, samples) in [
+            (
+                0,
+                "right top",
+                [
+                    [102.5121, 114.9112, 121.5936, 116.4546],
+                    [101.1212, 114.9112, 121.5936, 116.4546],
+                    [97.9161, 114.9112, 121.5936, 116.4546],
+                ],
+            ),
+            (
+                0,
+                "top",
+                [
+                    [112.3792, 114.9112, 131.4607, 116.4546],
+                    [111.6838, 114.9112, 132.1562, 116.4546],
+                    [109.9905, 114.9112, 133.668, 116.4546],
+                ],
+            ),
+            (
+                90,
+                "left top",
+                [
+                    [121.8962, 95.5271, 123.4396, 114.6086],
+                    [121.8962, 94.1362, 123.4396, 114.6086],
+                    [121.8962, 91.1125, 123.4396, 114.79],
+                ],
+            ),
+        ] {
+            let src = child_src
+                .replace(
+                    "(at 121.92 114.935 0)",
+                    &format!("(at 121.92 114.935 {angle})"),
+                )
+                .replace("(justify left top)", &format!("(justify {justify})"));
+            let b = sheet_file_field_bounds(&sheet_file_node(&src), TextPlot::default())
+                .unwrap()
+                .unwrap();
+            let g = b.guaranteed.unwrap();
+            for plotted in samples {
+                assert!(
+                    contains(b.possible, plotted),
+                    "{angle} {justify}: {:?} vs {plotted:?}",
+                    b.possible
+                );
+                assert!(
+                    inside(g, plotted),
+                    "{angle} {justify}: {g:?} vs {plotted:?}"
+                );
+            }
+        }
+
+        // The project's text pen and overbar offset ratio apply to the localized field.
+        for (value, mils, overbar_ratio, samples) in [
+            (
+                "rigid_block_move_child_kicad10.kicad_sch",
+                12.0,
+                1.23,
+                [
+                    ("ko", [122.21, 114.8271, 163.6382, 116.8253]),
+                    ("en", [122.2704, 114.8271, 167.0854, 116.8253]),
+                    ("de", [122.2704, 114.8271, 168.4763, 116.8253]),
+                    ("fi", [122.089, 114.8271, 171.5, 116.8253]),
+                    ("ro", [122.2704, 114.8271, 168.8393, 116.9462]),
+                    ("zh_CN", [122.089, 114.6457, 167.3878, 116.8253]),
+                    ("ta", [122.2704, 114.8271, 172.3466, 116.8253]),
+                ],
+            ),
+            (
+                "rigid_block_move_child_kicad10.kicad_sch",
+                20.0,
+                1.23,
+                [
+                    ("ko", [122.212, 114.8201, 163.6529, 116.831]),
+                    ("en", [122.2724, 114.8201, 167.1001, 116.831]),
+                    ("de", [122.2724, 114.8201, 168.4909, 116.831]),
+                    ("fi", [122.091, 114.8201, 171.5146, 116.831]),
+                    ("ro", [122.2724, 114.8201, 168.8539, 116.9518]),
+                    ("zh_CN", [122.091, 114.6386, 167.4024, 116.831]),
+                    ("ta", [122.2724, 114.8201, 172.3612, 116.831]),
+                ],
+            ),
+            (
+                "~{child}.kicad_sch",
+                6.0,
+                2.0,
+                [
+                    ("ko", [122.1859, 113.5808, 137.8806, 116.4546]),
+                    ("en", [122.2463, 113.5808, 141.3278, 116.4546]),
+                    ("de", [122.2463, 113.5808, 142.7187, 116.4546]),
+                    ("fi", [122.0649, 113.5808, 145.7424, 116.4546]),
+                    ("ro", [122.2463, 113.5808, 143.0817, 116.8779]),
+                    ("zh_CN", [122.0649, 113.5808, 141.6302, 116.4546]),
+                    ("ta", [122.2463, 113.5808, 146.589, 116.4546]),
+                ],
+            ),
+            (
+                "~{child}.kicad_sch",
+                12.0,
+                -1.0,
+                [
+                    ("ko", [122.21, 114.8271, 138.0571, 117.6115]),
+                    ("en", [122.2704, 114.8271, 141.5043, 117.6115]),
+                    ("de", [122.2704, 114.8271, 142.8952, 117.6115]),
+                    ("fi", [122.089, 114.8271, 145.9189, 117.6115]),
+                    ("ro", [122.2704, 114.8271, 143.2582, 117.6115]),
+                    ("zh_CN", [122.089, 114.6457, 141.8067, 117.6115]),
+                    ("ta", [122.2704, 114.8271, 146.7655, 117.6115]),
+                ],
+            ),
+        ] {
+            let src = fixture.replace("rigid_block_move_child_kicad10.kicad_sch", value);
+            let plot = TextPlot {
+                default_pen: mils * 0.0254,
+                overbar_ratio,
+            };
+            let b = sheet_file_field_bounds(&sheet_file_node(&src), plot)
+                .unwrap()
+                .unwrap();
+            let g = b.guaranteed.unwrap();
+            for (lang, plotted) in samples {
+                let ctx = format!("{value} {mils} mil {overbar_ratio} {lang}: {plotted:?}");
+                assert!(contains(b.possible, plotted), "{ctx} vs {:?}", b.possible);
+                assert!(inside(g, plotted), "{ctx} vs {g:?}");
+            }
+            // Korean's prefix stays within the filename's height, so its plot is the filename's.
+            let plotted = samples[0].1;
+            assert!((g.min_y - plotted[1]).abs() < 0.005, "{g:?} vs {plotted:?}");
+            assert!((g.max_y - plotted[3]).abs() < 0.005, "{g:?} vs {plotted:?}");
+        }
+
+        // Unsupported style / text variable are rejected.
+        let italic_src = fixture.replace(
+            "(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t\t(justify left top)",
+            "(size 1.27 1.27)\n\t\t\t\t\t(italic yes)\n\t\t\t\t)\n\t\t\t\t(justify left top)",
+        );
+        assert_eq!(
+            sheet_file_field_bounds(&sheet_file_node(&italic_src), TextPlot::default()),
+            Err("unsupported_text_style")
+        );
+        let var_src = fixture.replace(
+            "rigid_block_move_child_kicad10.kicad_sch",
+            "${NAME}.kicad_sch",
+        );
+        assert_eq!(
+            sheet_file_field_bounds(&sheet_file_node(&var_src), TextPlot::default()),
+            Err("unresolved_text_variable")
+        );
     }
 }

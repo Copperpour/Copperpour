@@ -21,7 +21,7 @@ use copperpour_sexp::{
         LabelPlacement, LabelRatios, PinNameChoice, TextExtent, TextPlot, UnitNotation,
         check_text_extent, directive_flag_with_pen, flag, free_note_bounds_with_pen,
         label_placement_with_plot, library_text_bounds_with_pen, pin_text_bounds,
-        saved_field_bounds_with_plot, symbol_field_extent_with_plot,
+        saved_field_bounds_with_plot, sheet_file_field_bounds, symbol_field_extent_with_plot,
         unwrapped_text_box_bounds_with_plot,
     },
     transform_pin,
@@ -1262,7 +1262,11 @@ fn measure_item(
                     field.get(1).and_then(SexpNode::as_str),
                     Some("Sheetfile" | "Sheet file")
                 );
-                measure_saved_field(field, Ok((0.0, 0.0)), is_filename, title, plot, measured);
+                if is_filename {
+                    measure_sheet_file_field(field, title, plot, measured);
+                } else {
+                    measure_saved_field(field, Ok((0.0, 0.0)), title, plot, measured);
+                }
             }
             for pin in node.find_all("pin") {
                 let result =
@@ -1374,27 +1378,67 @@ fn measure_label_field(
     if flag(field, "show_name")
         && name.is_some_and(|name| NETCLASS_NAMES.contains(&name))
         && !matches!(
-            saved_field_bounds_with_plot(field, (0.0, 0.0), false, plot.text_plot()),
+            saved_field_bounds_with_plot(field, (0.0, 0.0), plot.text_plot()),
             Ok(None)
         )
     {
         measured.record(Err("netclass_field_name_not_measured"));
         return;
     }
-    measure_saved_field(field, offset, false, title, plot, measured);
+    measure_saved_field(field, offset, title, plot, measured);
+}
+
+/// Measures a hierarchical sheet's `Sheetfile` (or KiCad 6 `Sheet file`) field.
+/// When `(show_name no)` is set, KiCad translates the `File: ` prefix into its UI
+/// language, which the sheet does not record.
+fn measure_sheet_file_field(
+    field: &SexpNode,
+    title: SymbolBounds,
+    plot: &PlotSettings,
+    measured: &mut Measurement,
+) {
+    let result = (|| {
+        let Some(bounds) = sheet_file_field_bounds(field, plot.text_plot())? else {
+            return Ok(());
+        };
+        if bounds.exact {
+            return measured.include_box(bounds.possible, title);
+        }
+        if ![
+            bounds.possible.min_x,
+            bounds.possible.min_y,
+            bounds.possible.max_x,
+            bounds.possible.max_y,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err("invalid_item_geometry");
+        }
+        if bounds.possible.interiors_intersect(title)
+            || frame_overflow(bounds.possible, measured.frame) != [0.0; 4]
+        {
+            if let Some(guaranteed) = bounds.guaranteed {
+                measured.include_box(guaranteed, title)?;
+            }
+            return Err("sheet_file_prefix_not_measured");
+        }
+        measured.include(bounds.possible, false);
+        Ok(())
+    })();
+    measured.record(result);
 }
 
 /// Measures a field of a label, sheet or directive label at its saved position.
 fn measure_saved_field(
     field: &SexpNode,
     offset: Result<Point, &'static str>,
-    is_filename: bool,
     title: SymbolBounds,
     plot: &PlotSettings,
     measured: &mut Measurement,
 ) {
     let result = offset.and_then(|offset| {
-        let bounds = saved_field_bounds_with_plot(field, offset, is_filename, plot.text_plot());
+        let bounds = saved_field_bounds_with_plot(field, offset, plot.text_plot());
         include_optional(measured, bounds, title)
     });
     measured.record(result);
