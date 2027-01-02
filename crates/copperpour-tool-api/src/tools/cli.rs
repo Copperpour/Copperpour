@@ -704,6 +704,14 @@ fn staging_dir_in(parent: &Path) -> Result<tempfile::TempDir> {
         .context("failed to create an export staging directory")
 }
 
+/// An empty directory beside `output`, for an export put together from several
+/// of KiCad's files. An `output` that no file can be written to is an error that
+/// [`super::cli_refusal::output_refusal`] explains, before KiCad has run.
+pub fn staging_for(output: &Path, artifact: &str) -> Result<tempfile::TempDir> {
+    let missing_name = "export output path has no file name";
+    Ok(StagedSingleFile::prepare(output, artifact, missing_name)?._staging)
+}
+
 /// An export's output path names a directory where it must name a file.
 #[derive(Debug, thiserror::Error)]
 #[error("{artifact} output path must name a file, not a directory: {}", .destination.display())]
@@ -2901,6 +2909,36 @@ pub async fn export_svg_pcb(
     )?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     staged.run_and_publish(cli, &args).await
+}
+
+/// KiCAD 10: `pcb export svg --output <dir> --mode-multi --layers <a,b>
+/// --black-and-white --exclude-drawing-sheet <input>`
+///
+/// One file per layer, `<board>-<layer>.svg`, in `output_dir`, which KiCad
+/// creates. Without `--fit-page-to-board` the board stays where it is on its
+/// page, so a point of the drawing is a point of the board in millimetres.
+pub async fn export_svg_layers(
+    cli: &str,
+    pcb: &Path,
+    output_dir: &Path,
+    layers: &[&str],
+) -> Result<()> {
+    let layers = layers.join(",");
+    let args = [
+        "pcb",
+        "export",
+        "svg",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--mode-multi",
+        "--layers",
+        &layers,
+        "--black-and-white",
+        "--exclude-drawing-sheet",
+        pcb.to_str().unwrap(),
+    ];
+    run_cli(cli, &args, long_timeout()).await?;
+    Ok(())
 }
 
 /// KiCAD 10: `pcb export <format> --output <path> [--no-unspecified] <input>`

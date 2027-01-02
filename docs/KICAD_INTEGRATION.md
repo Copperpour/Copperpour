@@ -233,9 +233,9 @@ Saved-snapshot analysis tools (`audit_manufacturing`, `validate_for_manufacturin
 `estimate_cost`, `check_3d_models`, `run_design_review`, `get_predefined_sizes`) and
 `render_board_png` and the other `kicad-cli` render/export tools
 (`export_gerber`, `export_pdf`, `export_svg`, `export_3d`, `export_netlist`,
-`export_position_file`, `export_dxf`, `export_gencad`, `export_ipc2581`,
-`export_odb`, `get_board_2d_view`) always inspect saved files on disk without
-implicit KiCad saves and disclose `saved_snapshot_only`,
+`export_position_file`, `export_interactive_bom`, `export_dxf`, `export_gencad`,
+`export_ipc2581`, `export_odb`, `get_board_2d_view`) always inspect saved files on disk
+without implicit KiCad saves and disclose `saved_snapshot_only`,
 `saved_snapshot_only_with_editor_lock`, or
 `saved_snapshot_only_after_live_observation` in `source_evidence.reason`.
 `get_design_rules` and `list_custom_rules` accept `board_source` (`auto`, `live`,

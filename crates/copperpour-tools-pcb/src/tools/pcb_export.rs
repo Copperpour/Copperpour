@@ -45,18 +45,23 @@ pub fn optional_string_array(
         .collect()
 }
 
+fn saved_layers(board_source: &str) -> anyhow::Result<Vec<copperpour_sexp::layers::Layer>> {
+    board_layers(&copperpour_sexp::parser::parse_sexp(board_source)?)
+}
+
 /// The board's layers, in layer-table order. The stub KiCad writes for a new
 /// project (`KICAD_MANAGER_FRAME::CreateNewProject`) has no table and loads
 /// with KiCad's default one.
-fn saved_layers(board_source: &str) -> anyhow::Result<Vec<copperpour_sexp::layers::Layer>> {
-    let board = copperpour_sexp::parser::parse_sexp(board_source)?;
+pub(super) fn board_layers(
+    board: &copperpour_sexp::SexpNode,
+) -> anyhow::Result<Vec<copperpour_sexp::layers::Layer>> {
     if board.head() != Some("kicad_pcb") {
         anyhow::bail!("not a (kicad_pcb ...) file");
     }
     if board.find("layers").is_none() {
         return Ok(copperpour_sexp::layers::default_layers());
     }
-    let layers = copperpour_sexp::layers::layers(&board);
+    let layers = copperpour_sexp::layers::layers(board);
     if layers.is_empty() {
         anyhow::bail!("the board's (layers) table is empty");
     }
@@ -403,6 +408,7 @@ pub fn tools() -> Vec<ToolDef> {
             }),
             |args, ctx| async move { handle_export_bom(args, ctx).await }
         ),
+        super::interactive_bom::tool(),
         tool!(
             "export_netlist",
             "Export a netlist file from the saved board or schematic on disk (unsaved KiCad editor \
@@ -845,7 +851,7 @@ async fn handle_export_3d(
     Ok(CallToolResult::json(&body))
 }
 
-fn footprint_has_attr(fp: &copperpour_sexp::SexpNode, flag: &str) -> bool {
+pub(super) fn footprint_has_attr(fp: &copperpour_sexp::SexpNode, flag: &str) -> bool {
     fp.find("attr")
         .and_then(|a| a.children())
         .is_some_and(|children| children.iter().skip(1).any(|c| c.as_str() == Some(flag)))

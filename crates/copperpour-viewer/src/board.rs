@@ -1,7 +1,9 @@
 //! The PCB drawing: one kicad-cli run plots each layer to an SVG of its own, and
 //! the plots are stacked into a single SVG whose layers the page shows and hides.
 use crate::browser::{parse_svg, run_cli};
-use copperpour_sexp::layers::{self, Layer, is_copper_name, shown_names, table_canonical_names};
+use copperpour_sexp::layers::{
+    self, Layer, is_copper_name, plot_suffix, shown_names, table_canonical_names,
+};
 use std::{path::Path, time::Duration};
 use tokio::sync::watch;
 
@@ -102,14 +104,6 @@ fn drawn_layers(table: &[Layer]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What `PCB_PLOTTER::BuildPlotFileName` appends to the board's name for a layer.
-fn plot_suffix(shown: &str) -> String {
-    shown.trim().replace(
-        ['*', '?', '\\', '/', ':', '"', '<', '>', '|', '%', '.'],
-        "_",
-    )
-}
-
 /// Draw a layer's `plot` over `drawing`, in a `<g data-layer>` of its own. The plots
 /// of one run share their page, so the first one's `<svg>` tag opens the drawing.
 /// `false` when `plot` is no SVG.
@@ -185,18 +179,6 @@ mod tests {
                 "B.Cu", "In6.Cu", "In5.Cu", "In4.Cu", "In3.Cu", "In2.Cu", "In1.Cu", "F.Cu"
             ]
         );
-    }
-
-    /// The files kicad-cli 10.0.8 wrote for layers with these names.
-    #[test]
-    fn a_plot_is_looked_for_under_the_name_kicad_gives_its_file() {
-        for (shown, suffix) in [
-            ("F.Silkscreen", "F_Silkscreen"),
-            (" a*b?c\\d/e:f<g>h|i%j.k ", "a_b_c_d_e_f_g_h_i_j_k"),
-            ("Top & <b>", "Top & _b_"),
-        ] {
-            assert_eq!(plot_suffix(shown), suffix);
-        }
     }
 
     #[test]
