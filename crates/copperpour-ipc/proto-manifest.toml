@@ -139,7 +139,7 @@ commit = "119962927dfe431dd4f1f5cd3bd637b726817410"
 commit_date = "2026-12-15"
 synced = "2026-12-31"
 
-# The open schematic's sheet files (#1883)
+# The open schematic's sheet files and netlist (#1883)
 [newer."schematic/schematic_hierarchy.proto"]
 excerpt_of = "schematic/schematic_commands.proto"
 tag = "11.0.0-rc1"
@@ -174,8 +174,8 @@ synced = "2027-01-01"
 "common/types/project_settings.proto" = "4552846e15cc07645a681034026018b4fb1186f39ac0b9a8cb0c2c893226b0ca"
 "common/types/variants.proto" = "d94c3de12c5f161d4f23719de75d6be41a76506d7eff26c61bc9f675bd7e8ed9"
 "schematic/schematic_commands.proto" = "bf59e513a9b28db917dac442b1a1317be910bb3265251e231cd29b1bec32744d"
-"schematic/schematic_hierarchy.proto" = "8c5608bc119366a8b28ce2c69809e122844853ff79ec344efb77234f81882963"
-"schematic/schematic_items.proto" = "feed4f96c8af8839ffc8878d735187514f5e1c6c7c179dfc79306d2f69233b07"
+"schematic/schematic_hierarchy.proto" = "a120ec0af9134fc711f264d70b9b7feaf81f4dba0237671aa7227cbf0e17cb4c"
+"schematic/schematic_items.proto" = "ed2c670d2a0f86e5075b4e6b481c94093716ec7dde9f92e9d740948b0b3ce1db"
 "schematic/schematic_rules.proto" = "fc2c869eea2b7c9e0b95a818ce93519c3a6d6cc0132c7173b266f170288503bd"
 "schematic/schematic_tasks.proto" = "e160f91213a764ce04a15ed6d658f128f08d88510b4f913bc5834d8cb9d7041b"
 "schematic/schematic_types.proto" = "37f55edd4274a814c32926f19233c90a4ab9c8c664226d63c0ef9b90a1690988"

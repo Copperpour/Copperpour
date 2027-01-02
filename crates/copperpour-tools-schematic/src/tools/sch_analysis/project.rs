@@ -10,8 +10,8 @@ use crate::tools::saved_hierarchy::{
 use crate::tools::sch_transfer::{netlist_partitions, verify_netlist_sheet_coverage};
 use crate::tools::symbol_pins::{Stacked, stacked};
 use crate::tools::{
-    ToolContext, cli, resolve_schematic_ownership, revision_conflict_result,
-    same_schematic_document, schematic_read_error,
+    SchematicOwnership, ToolContext, cli, opt_bool, resolve_schematic_ownership,
+    revision_conflict_result, same_schematic_document, schematic_read_error,
 };
 use anyhow::{Context, ensure};
 use copperpour_sexp::schematic::{LibPin, extract_placed_pins, find_lib_symbol, symbol_instance};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod live;
 mod pin_map;
 #[cfg(all(test, unix))]
 mod tests;
@@ -35,6 +36,30 @@ pub(super) fn scope_schema() -> Value {
         "description": "For project, pass the saved root schematic of an annotated hierarchy. \
          Requires kicad-cli. Use annotated references and KiCad net names such as /Left/OUT."
     })
+}
+
+pub(super) fn live_schema() -> Value {
+    json!({
+        "type": "boolean", "default": false,
+        "description": "With scope \"project\": read the schematic open in KiCad 11, unsaved \
+         changes included, not the saved files."
+    })
+}
+
+/// Which state of the project an answer is about.
+#[derive(Clone, Copy)]
+enum State {
+    Saved,
+    Live,
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Saved => "saved",
+            Self::Live => "live",
+        })
+    }
 }
 
 pub(super) enum Query<'a> {
@@ -53,21 +78,41 @@ pub(super) async fn query(
     root: &Path,
     query: Query<'_>,
 ) -> anyhow::Result<Option<CallToolResult>> {
+    let live = match opt_bool(args, "live_schematic") {
+        Ok(live) => live,
+        Err(refusal) => return Ok(Some(refusal)),
+    };
     match args.get("scope") {
-        None => return Ok(None),
-        Some(scope) if scope == "sheet" => return Ok(None),
+        None => return Ok(sheet_only(live)),
+        Some(scope) if scope == "sheet" => return Ok(sheet_only(live)),
         Some(scope) if scope == "project" => {}
         _ => return Ok(Some(invalid_arg("scope", "expected 'sheet' or 'project'"))),
     }
-    let answer = read(ctx, root).await?.and_then(|nets| nets.answer(query));
-    let mut answer = match answer {
+    if live && matches!(query, Query::Through(..)) {
+        let reason = "through_prefixes reads the saved project only";
+        return Ok(Some(invalid_arg("live_schematic", reason)));
+    }
+    let nets = if live {
+        live::read(ctx, root).await?
+    } else {
+        read(ctx, root).await?
+    };
+    let mut answer = match nets.and_then(|nets| nets.answer(query)) {
         Ok(answer) => answer,
         Err(refusal) => return Ok(Some(refusal)),
     };
     answer["scope"] = json!("project");
     answer["source"] = json!("saved_kicad_netlist");
     answer["schematic"] = json!(root);
+    if live {
+        live::provenance(&mut answer, root);
+    }
     Ok(Some(CallToolResult::json(&answer)))
+}
+
+/// The refusal of a live answer about one sheet.
+fn sheet_only(live: bool) -> Option<CallToolResult> {
+    live.then(|| invalid_arg("live_schematic", "applies only with scope \"project\""))
 }
 
 /// The saved project's nets as KiCad exports them, or the refusal to serve.
@@ -116,13 +161,13 @@ fn read_failure(path: &Path, error: DocumentReadError) -> anyhow::Result<CallToo
     })
 }
 
-fn unavailable(reason: impl std::fmt::Display) -> CallToolResult {
+fn unavailable(state: State, reason: impl std::fmt::Display) -> CallToolResult {
     CallToolResult::error_kind(
         ToolErrorKind::PlanBlocked {
             operation: "project connectivity".into(),
             reasons: vec![reason.to_string()],
         },
-        format!("Cannot establish saved project connectivity: {reason}"),
+        format!("Cannot establish {state} project connectivity: {reason}"),
     )
 }
 
@@ -144,20 +189,40 @@ async fn exported_nets(
     }
     let owner = resolve_schematic_ownership(root).map_err(|error| error.into_tool_result())?;
     let root_uuid = if let Some(owner) = &owner {
+        let unavailable = |reason| unavailable(State::Saved, reason);
         owner.single_top_level_sheet().map_err(unavailable)?;
-        if !same_schematic_document(root, &owner.root_schematic) {
-            return Err(invalid_arg(
-                "schematic",
-                format!("Pass the saved root {}", owner.root_schematic.display()),
-            ));
-        }
+        refuse_child(root, owner)?;
         &owner.root_uuid
     } else {
         &hierarchy.root_uuid
     };
-    let (paths, rails) = pin_paths(hierarchy, root_uuid)?;
+    let files: Vec<_> = hierarchy
+        .files
+        .iter()
+        .map(|f| (&*f.path, &f.tree))
+        .collect();
+    let sheets: Vec<_> = hierarchy
+        .instances
+        .iter()
+        .map(|sheet| {
+            let below = &sheet.path[1 + hierarchy.root_uuid.len()..];
+            (format!("/{root_uuid}{below}"), sheet.file)
+        })
+        .collect();
+    let (paths, rails) = pin_paths(&files, &sheets, State::Saved)?;
+    let unavailable = |reason| unavailable(State::Saved, reason);
     let xml = export(cli_path, root).await.map_err(unavailable)?;
     project_nets(&xml, hierarchy, paths, &rails).map_err(unavailable)
+}
+
+fn refuse_child(sheet: &Path, owner: &SchematicOwnership) -> Result<(), CallToolResult> {
+    if same_schematic_document(sheet, &owner.root_schematic) {
+        return Ok(());
+    }
+    Err(invalid_arg(
+        "schematic",
+        format!("Pass the saved root {}", owner.root_schematic.display()),
+    ))
 }
 
 async fn export(cli_path: &str, root: &Path) -> anyhow::Result<String> {
@@ -175,6 +240,8 @@ struct Placed {
     name: String,
     sheets: BTreeSet<String>,
     pads: BTreeSet<String>,
+    /// The footprint of each unit whose pin maps do not name this pin.
+    unmapped: BTreeSet<String>,
     /// A power symbol is drawn on its net.
     on_rail: bool,
 }
@@ -192,36 +259,29 @@ type PadPins = BTreeMap<Pin, BTreeMap<String, DrawnPin>>;
 // XML's component sheetpath and even its tstamps can describe only the first
 // unit. Match the saved unit at each instance instead of using either for pins.
 // Beside the pins come the global names of the nets drawn with a power symbol.
+// `sheets` has each sheet's path and the index of its file.
 fn pin_paths(
-    hierarchy: &SavedHierarchy,
-    root_uuid: &str,
+    files: &[(&Path, &SexpNode)],
+    sheets: &[(String, usize)],
+    state: State,
 ) -> Result<(PinPaths, BTreeSet<String>), CallToolResult> {
-    let mut drawn: Vec<_> = hierarchy
-        .files
-        .iter()
-        .map(|file| SheetRails::of(&file.tree))
-        .collect();
+    let mut drawn: Vec<_> = files.iter().map(|(_, tree)| SheetRails::of(tree)).collect();
     let mut paths = PinPaths::new();
     let mut units = BTreeMap::new();
     let mut placements = Vec::new();
     let mut unit_one = BTreeMap::new();
-    for sheet in &hierarchy.instances {
-        let file = &hierarchy.files[sheet.file];
-        let path = format!(
-            "/{root_uuid}{}",
-            &sheet.path[1 + hierarchy.root_uuid.len()..]
-        );
-        let library = file
-            .tree
+    for (path, file) in sheets {
+        let (file_path, tree) = files[*file];
+        let library = tree
             .find("lib_symbols")
             .map(|lib| lib.find_all("symbol"))
             .unwrap_or_default();
-        for node in file.tree.find_all("symbol") {
+        for node in tree.find_all("symbol") {
             let placed = symbol_instance(node)
-                .ok_or_else(|| malformed_schematic_error(&file.path, "Invalid symbol placement"))?;
+                .ok_or_else(|| malformed_schematic_error(file_path, "Invalid symbol placement"))?;
             let lib = find_lib_symbol(&library, &placed).ok_or_else(|| {
                 malformed_schematic_error(
-                    &file.path,
+                    file_path,
                     format!(
                         "Missing library definition for {} ({})",
                         placed.reference, placed.lib_id
@@ -245,15 +305,18 @@ fn pin_paths(
                         .into_iter()
                         .map(move |record| (name, record))
                 })
-                .filter(|(_, record)| record.get(1).and_then(SexpNode::as_str) == Some(&path))
+                .filter(|(_, record)| record.get(1).and_then(SexpNode::as_str) == Some(path))
                 .collect();
             let record = match records.as_slice() {
                 [(_, record)] => *record,
                 [] => {
-                    return Err(unavailable(format!(
-                        "Missing saved instance of {} at {path}; repair instance metadata",
-                        placed.reference
-                    )));
+                    return Err(unavailable(
+                        state,
+                        format!(
+                            "Missing saved instance of {} at {path}; repair instance metadata",
+                            placed.reference
+                        ),
+                    ));
                 }
                 _ => {
                     let target = format!(
@@ -282,9 +345,10 @@ fn pin_paths(
                 .find_str("reference")
                 .filter(|r| !r.ends_with('?'))
                 .ok_or_else(|| {
-                    unavailable(format!(
-                        "Annotate the symbol at {path} before querying the project"
-                    ))
+                    unavailable(
+                        state,
+                        format!("Annotate the symbol at {path} before querying the project"),
+                    )
                 })?;
             let unit = record
                 .find_str("unit")
@@ -302,7 +366,8 @@ fn pin_paths(
                     ),
                 ));
             }
-            let over = Override::of(node).map_err(|error| pin_map_error(&file.path, error))?;
+            let over =
+                Override::of(node).map_err(|error| pin_map_error(state, file_path, error))?;
             if unit == 1 {
                 unit_one.insert(reference, over.clone());
             }
@@ -312,12 +377,12 @@ fn pin_paths(
                 path: path.clone(),
                 pins: extract_placed_pins(node, lib, unit)
                     .into_iter()
-                    .map(|pin| (drawn[sheet.file].holds(&pin, transform), pin))
+                    .map(|pin| (drawn[*file].holds(&pin, transform), pin))
                     .collect(),
                 lib,
                 footprint: placed.footprint,
                 over,
-                file: &file.path,
+                file: file_path,
             });
         }
     }
@@ -325,15 +390,19 @@ fn pin_paths(
     for placement in placements {
         let over = placement.over.delegated(unit_one.get(placement.reference));
         let pads = pin_pads(placement.lib, &placement.footprint, &over)
-            .map_err(|error| pin_map_error(placement.file, error))?;
+            .map_err(|error| pin_map_error(state, placement.file, error))?;
         for (on_rail, pin) in placement.pins {
-            let pad = pads.get(&pin.number).unwrap_or(&pin.number).clone();
+            let mapped = pads.get(&pin.number).cloned();
+            let pad = mapped.clone().unwrap_or_else(|| pin.number.clone());
             let entry = paths
                 .entry((placement.reference.to_owned(), pin.number))
                 .or_default();
             entry.name = pin.name;
             entry.sheets.insert(placement.path.clone());
             entry.pads.insert(pad);
+            if mapped.is_none() {
+                entry.unmapped.insert(placement.footprint.clone());
+            }
             entry.on_rail |= on_rail;
         }
     }
@@ -353,13 +422,25 @@ struct Placement<'a> {
     file: &'a Path,
 }
 
-fn pin_map_error(path: &Path, error: PinMapError) -> CallToolResult {
+fn pin_map_error(state: State, path: &Path, error: PinMapError) -> CallToolResult {
     match error {
         PinMapError::Malformed(reason) => {
             malformed_schematic_error(path, format!("{}: {reason}", path.display()))
         }
-        PinMapError::Unresolved(reason) => unavailable(reason),
+        PinMapError::Unresolved(reason) => unavailable(state, reason),
     }
+}
+
+/// The numbers of a pad in KiCad's stacked notation, at most `most` of a run.
+fn pad_numbers(pad: &str, most: usize) -> Vec<String> {
+    let numbers = |part| match part {
+        Stacked::One(number) => vec![number],
+        Stacked::Run(prefix, first, last) => (first..=last)
+            .take(most)
+            .map(|n| format!("{prefix}{n}"))
+            .collect(),
+    };
+    stacked(pad).into_iter().flat_map(numbers).collect()
 }
 
 // KiCad exports a separate node for each number of a stacked pad. An
@@ -369,7 +450,8 @@ fn verified_pad_pins(paths: PinPaths, exported: &BTreeMap<Pin, usize>) -> anyhow
     let mut pads = PadPins::new();
     for ((reference, pin), placed) in paths {
         for pad in &placed.pads {
-            let mut add = |number: String| {
+            // One more distinct number than the export guarantees a mismatch.
+            for number in pad_numbers(pad, exported.len() + 1) {
                 let label = if *pad == pin { &number } else { &pin };
                 let drawn = pads
                     .entry((reference.clone(), number.clone()))
@@ -379,17 +461,6 @@ fn verified_pad_pins(paths: PinPaths, exported: &BTreeMap<Pin, usize>) -> anyhow
                 drawn.name.clone_from(&placed.name);
                 drawn.sheets.extend(placed.sheets.iter().cloned());
                 drawn.on_rail |= placed.on_rail;
-            };
-            for part in stacked(pad) {
-                match part {
-                    Stacked::One(number) => add(number),
-                    Stacked::Run(prefix, first, last) => {
-                        // One more distinct number than the export guarantees a mismatch.
-                        for n in (first..=last).take(exported.len() + 1) {
-                            add(format!("{prefix}{n}"));
-                        }
-                    }
-                }
             }
         }
     }
@@ -404,8 +475,11 @@ fn verified_pad_pins(paths: PinPaths, exported: &BTreeMap<Pin, usize>) -> anyhow
 }
 
 pub(super) struct ProjectNets {
+    state: State,
     parts: BTreeMap<String, ProjectPart>,
     pads: PadPins,
+    /// Live pins whose footprint has no pad for them. KiCad exports no such pin.
+    padless: BTreeSet<Pin>,
     nets: BTreeMap<String, BTreeSet<Pin>>,
     no_connect: BTreeSet<String>,
     /// The nets with a power input or output pin.
@@ -507,6 +581,8 @@ fn project_nets(
         .map(|(name, _)| name.clone())
         .collect();
     Ok(ProjectNets {
+        state: State::Saved,
+        padless: BTreeSet::new(),
         parts: exported_parts(tree),
         no_connect: with_pin(&["no_connect"]),
         power_pins: with_pin(&["power_in", "power_out"]),
@@ -516,8 +592,8 @@ fn project_nets(
     })
 }
 
-fn missing(target: String) -> CallToolResult {
-    let reason = format!("No {target} in the saved KiCad netlist");
+fn missing(state: State, target: String) -> CallToolResult {
+    let reason = format!("No {target} in the {state} KiCad netlist");
     CallToolResult::error_kind(
         ToolErrorKind::StaleTarget {
             target,
@@ -557,6 +633,8 @@ impl ProjectNets {
         let mut row = json!({"reference":pad.0, "pin":pin, "sheet_path":path});
         if pin != pad.1 {
             row["pad"] = json!(pad.1);
+        } else if self.padless.contains(pad) {
+            row["pad"] = Value::Null;
         }
         row
     }
@@ -578,7 +656,7 @@ impl ProjectNets {
             .collect();
         match matches.as_slice() {
             [one] => Ok(*one),
-            [] => Err(missing(format!("net '{name}'"))),
+            [] => Err(missing(self.state, format!("net '{name}'"))),
             _ => Err(CallToolResult::error_kind(
                 ToolErrorKind::AmbiguousTarget {
                     target: name.into(),
@@ -600,7 +678,7 @@ impl ProjectNets {
                             .find(|pad| pad.0 == reference && self.pads[*pad].contains_key(number))
                             .map(|pad| (net, pads, pad))
                     })
-                    .ok_or_else(|| missing(format!("pin {reference}.{number}")))?;
+                    .ok_or_else(|| missing(self.state, format!("pin {reference}.{number}")))?;
                 let mut answer = self.row(pad, number);
                 answer["net"] = json!(net);
                 answer["pins"] = json!(self.rows(pads));
@@ -616,7 +694,7 @@ impl ProjectNets {
                 }
                 let first = rows
                     .first()
-                    .ok_or_else(|| missing(format!("pins for {reference}")))?;
+                    .ok_or_else(|| missing(self.state, format!("pins for {reference}")))?;
                 Ok(json!({"reference":first["reference"], "pins":rows}))
             }
             Query::Net(name) => {

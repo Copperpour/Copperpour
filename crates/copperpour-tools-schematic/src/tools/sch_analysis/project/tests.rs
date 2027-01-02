@@ -8,16 +8,16 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const ROOT: &str = "/d75aba11-4ba7-43f8-8329-c7fe6ec33ca1";
-const LEFT: &str = "3a2d4b9b-b76b-49f8-9e15-440285c11c86";
-const RIGHT: &str = "09b8c3fb-0c31-4d77-a61a-5516ad6f2489";
-const GATE: &str = "174cf489-d661-4e4e-a0c7-018635b69417";
+pub(super) const ROOT: &str = "/d75aba11-4ba7-43f8-8329-c7fe6ec33ca1";
+pub(super) const LEFT: &str = "3a2d4b9b-b76b-49f8-9e15-440285c11c86";
+pub(super) const RIGHT: &str = "09b8c3fb-0c31-4d77-a61a-5516ad6f2489";
+pub(super) const GATE: &str = "174cf489-d661-4e4e-a0c7-018635b69417";
 
-fn fixture() -> PathBuf {
+pub(super) fn fixture() -> PathBuf {
     core_fixture("project_connectivity_kicad10")
 }
 
-fn channels(dir: &Path) -> PathBuf {
+pub(super) fn channels(dir: &Path) -> PathBuf {
     for file in [
         "channels.kicad_sch",
         "gate.kicad_sch",
@@ -32,7 +32,7 @@ fn channels(dir: &Path) -> PathBuf {
 }
 
 // Replay KiCad's two exports, selected by the bytes of the child alone.
-const EXPORT: &str = r#"
+pub(super) const EXPORT: &str = r#"
 test "$1 $2 $3 $4 $6 $7" = "sch export netlist --output --format kicadxml"
 test "$8" = "$dir/channels.kicad_sch"
 if cmp -s "$dir/gate.kicad_sch" "$dir/changed.kicad_sch"; then
@@ -42,7 +42,7 @@ else
 fi
 "#;
 
-async fn handler(dir: &Path, script: &str) -> McpHandler {
+pub(super) async fn handler(dir: &Path, script: &str) -> McpHandler {
     let cli = dir.join("export");
     write_executable_script(
         &cli,
@@ -361,6 +361,7 @@ fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
             name: "GND".to_owned(),
             sheets: sheets(),
             pads: [number.to_owned()].into(),
+            unmapped: Default::default(),
             on_rail: true,
         };
         super::PinPaths::from([(key(number), placed)])
@@ -397,6 +398,8 @@ fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
     };
     let pads = super::PadPins::from([(key.clone(), [("5".to_owned(), drawn)].into())]);
     let nets = super::ProjectNets {
+        state: super::State::Saved,
+        padless: Default::default(),
         parts: Default::default(),
         pads,
         nets: Default::default(),
@@ -449,6 +452,8 @@ fn a_pin_is_open_only_when_nothing_else_is_on_its_net() {
         (pad(number), [((*number).to_owned(), drawn)].into())
     });
     let read = super::ProjectNets {
+        state: super::State::Saved,
+        padless: Default::default(),
         parts: Default::default(),
         pads: pads.collect(),
         nets: nets
@@ -1005,6 +1010,7 @@ fn a_pin_mapped_to_a_stacked_pad_answers_on_each_pad() {
         name: "OUT".to_owned(),
         sheets: [ROOT.to_owned()].into(),
         pads: ["[4,9]".to_owned()].into(),
+        unmapped: Default::default(),
         on_rail: false,
     };
     let paths = super::PinPaths::from([(("U1".to_owned(), "4".to_owned()), placed)]);

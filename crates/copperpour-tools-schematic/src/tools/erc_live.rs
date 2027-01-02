@@ -6,23 +6,27 @@
 
 use super::cli::{self, ErcCoordinateStatus, ErcCoordinates, ErcReport, ErcViolation};
 use super::cli::{ReportItem, ReportPos};
+use super::live_schematic::{self, Request};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{
-    ToolContext, board_source, handler_error_result, ipc_recovery, with_ipc_classified,
-};
+use crate::tools::{ToolContext, handler_error_result, with_ipc_classified};
 use copperpour_ipc::builders::nm_to_mm;
-use copperpour_ipc::client::{ApiStatusError, CheckTaskEnded, CheckUnfinished, KiCadIpcClient};
+use copperpour_ipc::client::{CheckTaskEnded, CheckUnfinished, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::{
-    common::types::{DocumentSpecifier, RuleSeverity, SheetPath, document_specifier::Identifier},
+    common::types::{DocumentSpecifier, RuleSeverity, SheetPath},
     schematic::{ErcErrorType, ErcMarker},
 };
-use copperpour_ipc::{IpcEditorKind, IpcFailure};
-use copperpour_sexp::parser::{SexpNode, parse_sexp};
-use serde_json::{Value, json};
+use copperpour_sexp::parser::SexpNode;
+use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const OPERATION: &str = "live_erc";
+const ERC: Request = Request {
+    operation: "live_erc",
+    does: "run ERC",
+    not_done: "No ERC was run.",
+    instead: "check the saved file",
+    result: "ERC result",
+};
 /// In place of the words for an item that was deleted since the ERC, or that
 /// this module does not look for, such as a field, whose UUID is not saved.
 const NOT_FOUND: &str = "not found on its sheet after the check";
@@ -35,44 +39,22 @@ pub(super) async fn check(
     let path = schematic.to_path_buf();
     let checked =
         with_ipc_classified(ctx.ipc_endpoint(), move |client| check_open(client, &path)).await?;
-    Ok(checked.unwrap_or_else(|failure| Err(failed(&failure))))
+    Ok(checked.unwrap_or_else(|failure| Err(live_schematic::failed(&failure, &ERC))))
 }
 
 /// Where the answer of a live check comes from.
 pub(super) fn provenance(body: &mut Value, schematic: &Path) {
-    let ipc = board_source::FROM_IPC;
-    body["source"] = json!(ipc);
-    board_source::provenance(
-        body,
-        json!({ "schematic": ipc, "erc": ipc }),
-        json!({
-            "schematic": schematic,
-            "schematic_state": ipc,
-            "excludes_unsaved_editor_state": false,
-            "reason": null,
-            "detail": "KiCad checked the schematic it has open, over its IPC API. Items are worded \
-                       from its sheets as read after the check.",
-        }),
-    );
+    let detail = "KiCad checked the schematic it has open, over its IPC API. Items are worded \
+                  from its sheets as read after the check.";
+    live_schematic::provenance(body, schematic, "erc", detail);
 }
 
 fn check_open(
     client: &KiCadIpcClient,
     schematic: &Path,
 ) -> anyhow::Result<Result<ErcReport, CallToolResult>> {
-    let version = client.get_kicad_version()?;
-    if (version.major, version.minor) < (10, 99) {
-        return Ok(Err(CallToolResult::error_kind(
-            ToolErrorKind::UnsupportedCapability {
-                capability: OPERATION.into(),
-                kicad_version: Some(version.full_version),
-            },
-            "The running KiCad cannot run ERC over its API, which needs KiCad 11. Save the \
-             schematic and run ERC without live_schematic.",
-        )));
-    }
-    let document = match open_schematic(client, schematic)? {
-        Ok(document) => document,
+    let (version, document) = match live_schematic::open(client, schematic, &ERC)? {
+        Ok(open) => open,
         Err(refusal) => return Ok(Err(refusal)),
     };
     let result = match client.run_erc_in(document.clone(), cli::long_timeout()) {
@@ -101,60 +83,6 @@ fn check_open(
     }))
 }
 
-/// The open document of the project whose root sheet is `schematic`.
-fn open_schematic(
-    client: &KiCadIpcClient,
-    schematic: &Path,
-) -> anyhow::Result<Result<DocumentSpecifier, CallToolResult>> {
-    let open = match client.get_open_documents_for(IpcEditorKind::Schematic) {
-        Ok(open) => open,
-        // KiCad without a schematic open has nothing that answers this.
-        Err(error)
-            if ApiStatusError::from_error(&error).is_some_and(ApiStatusError::is_unsupported) =>
-        {
-            Vec::new()
-        }
-        Err(error) => return Err(error),
-    };
-    let root = |document: &DocumentSpecifier| -> Option<PathBuf> {
-        let project = document.project.as_ref()?;
-        Some(Path::new(&project.path).join(format!("{}.kicad_sch", project.name)))
-    };
-    let requested = crate::tools::canonical_or_raw(schematic);
-    let roots: Vec<PathBuf> = open.iter().filter_map(root).collect();
-    if let Some(document) = open.into_iter().find(|document| {
-        root(document).is_some_and(|root| crate::tools::canonical_or_raw(&root) == requested)
-    }) {
-        // The editor names the sheet it shows; the ERC covers all of them.
-        return Ok(Ok(DocumentSpecifier {
-            identifier: None,
-            ..document
-        }));
-    }
-    let open_documents: Vec<String> = roots
-        .iter()
-        .map(|root| root.display().to_string())
-        .collect();
-    let has_open = if open_documents.is_empty() {
-        "no schematic".to_owned()
-    } else {
-        open_documents.join(", ")
-    };
-    let requested = schematic.display().to_string();
-    let message = format!(
-        "KiCad does not have {requested} open. It has {has_open} open. No ERC was run. Open the \
-         requested schematic in the Schematic Editor and retry, or check the saved file without \
-         live_schematic."
-    );
-    Ok(Err(CallToolResult::error_kind(
-        ToolErrorKind::WrongDocument {
-            requested,
-            open_documents,
-        },
-        message,
-    )))
-}
-
 /// The answer when KiCad did not complete the ERC.
 fn ended(error: anyhow::Error) -> anyhow::Result<Result<ErcReport, CallToolResult>> {
     if let Some(ended) = error.downcast_ref::<CheckTaskEnded>() {
@@ -164,7 +92,7 @@ fn ended(error: anyhow::Error) -> anyhow::Result<Result<ErcReport, CallToolResul
         );
         return Ok(Err(CallToolResult::error_kind(
             ToolErrorKind::PlanBlocked {
-                operation: OPERATION.into(),
+                operation: ERC.operation.into(),
                 reasons: vec![reason.clone()],
             },
             format!("{reason} The schematic was not changed."),
@@ -178,26 +106,6 @@ fn ended(error: anyhow::Error) -> anyhow::Result<Result<ErcReport, CallToolResul
     Err(error)
 }
 
-/// An ERC changes nothing, so a lost reply leaves nothing to reconcile.
-fn failed(failure: &IpcFailure) -> CallToolResult {
-    if let Some((status, message)) = crate::tools::unready_status(failure) {
-        return crate::tools::ipc_unready_result(OPERATION, status, message);
-    }
-    let reason = failure.message().to_owned();
-    let message = format!("KiCad gave no ERC result: {reason}. The schematic was not changed.");
-    match failure {
-        IpcFailure::Unreachable { .. } => CallToolResult::error_kind_with_recovery(
-            ToolErrorKind::EditorUnavailable {
-                editor: "schematic".into(),
-                reason,
-            },
-            message,
-            ipc_recovery::for_ipc_failure(failure),
-        ),
-        _ => CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message),
-    }
-}
-
 /// The sheets of the open schematic that findings are on, read as needed.
 struct OpenSheets<'a> {
     client: &'a KiCadIpcClient,
@@ -209,15 +117,10 @@ impl OpenSheets<'_> {
     /// What the item `uuid` on the sheet at `path`, or else the first sheet,
     /// is. `None` for one that is not there, as when deleted since the ERC.
     fn describe(&mut self, path: Option<&SheetPath>, uuid: &str) -> anyhow::Result<Option<String>> {
-        let ids = path.into_iter().flat_map(|path| &path.path);
-        let ids: Vec<&str> = ids.map(|id| id.value.as_str()).collect();
-        let instance = format!("/{}", ids.join("/"));
+        let instance = path.map_or_else(|| "/".to_owned(), live_schematic::instance);
         if !self.read.contains_key(&instance) {
-            let text = self.client.save_document_to_string_in(DocumentSpecifier {
-                identifier: path.cloned().map(Identifier::SheetPath),
-                ..self.document.clone()
-            })?;
-            self.read.insert(instance.clone(), parse_sexp(&text)?);
+            let sheet = live_schematic::read_sheet(self.client, &self.document, path.cloned())?;
+            self.read.insert(instance.clone(), sheet);
         }
         Ok(describe(&self.read[&instance], &instance, uuid))
     }
@@ -250,7 +153,7 @@ fn describe(sheet: &SexpNode, instance: &str, uuid: &str) -> Option<String> {
 
 /// The reference of `symbol` where its sheet is placed at `instance`: a sheet
 /// placed twice has two, and `Reference` is that of one of them.
-fn reference<'a>(symbol: &'a SexpNode, instance: &str) -> Option<&'a str> {
+pub(super) fn reference<'a>(symbol: &'a SexpNode, instance: &str) -> Option<&'a str> {
     let placed = symbol.find("instances").and_then(|instances| {
         let projects = instances.find_all("project").into_iter();
         projects

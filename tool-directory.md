@@ -554,6 +554,11 @@ With `scope: "project"`, pass the saved root to get KiCad's exported pins and sh
 In that scope, `through_prefixes` (such as `["R", "FB"]`) goes on through the fitted two-pin parts with those reference prefixes and adds two lists of up to `limit` rows, nearest first, with full counts.
 `far_ends` lists the pins reached on other nets, each with the ordered parts on its path; the pins of a part that is not passed are far ends too.
 `stopped_at` lists the parts that lead to a net with a power symbol or a power pin, to a net already reached, or to an open end, each with its `reason`; a supply with neither mark is walked like a signal, and so can be one whose symbol is joined to none of its parts on the sheet that draws it.
+With `live_schematic: true`, reads KiCad 11's netlist of the open schematic for the whole project, unsaved changes included, without `kicad-cli`; requires `scope: "project"` and rejects `through_prefixes` with `invalid_argument`.
+Sets `source` to `ipc` with `sources` (`schematic` and `netlist` as `ipc`) and `source_evidence`; net names are plain (such as `/VPP/MCLR`), a pin shared by several units is listed once, and a non-null `pad` still means a KiCad 11 pin map placed the pin on that pad.
+A symbol pin gets `pad: null` when its footprint is found in the project or global library table, no pin map names the pin, and the footprint has pads but none with that pin number (KiCad's export omits it); if the footprint is not found or cannot be read, `pad` is omitted like a normal pin, so a missing `pad` key does not prove the pad exists.
+Returns nets with no component pin as empty instead of `stale_target`, and omits changes inside another client's open commit until it ends.
+Never falls back to the saved file: returns `unsupported_capability` on KiCad 10, `wrong_document` if the project is not open, `plan_blocked` if KiCad is busy or loading, and `conflict` if a listed sheet or pin is gone before the sheets are read. Other edits between the netlist and sheet reads are not detected.
 
 #### `get_net_connectivity`
 Return wires, labels, and T-junction locations for a named net.
@@ -563,21 +568,25 @@ A nearby label that KiCad leaves detached does not put the wire on that net.
 Get the primary net name at a specific pin using saved-coordinate label attachment.
 Global power takes precedence over local power.
 With `scope: "project"`, pass the saved root to get KiCad's exported net and all its pins with sheet instance paths, and the `pad` of a pin on a KiCad 11 pin map.
+With `live_schematic: true` and `scope: "project"`, reads the live net and its pins from KiCad 11's open schematic, with the same source fields, differences, and refusals as `get_net_connections`.
 
 #### `get_pin_net_name`
 Return the primary net name at a specific pin using saved-coordinate label attachment.
 Global power takes precedence over local power.
 With `scope: "project"`, pass the saved root to get KiCad's exported net and all its pins with sheet instance paths, and the `pad` of a pin on a KiCad 11 pin map.
+With `live_schematic: true` and `scope: "project"`, reads the pin's live net name from KiCad 11's open schematic, with the same source fields, differences, and refusals as `get_net_connections`.
 
 #### `get_component_nets`
 Get the primary net name for each pin using saved-coordinate label attachment.
 Global power takes precedence over local power.
 A reference absent from the requested sheet returns `stale_target`.
 With `scope: "project"`, pass the saved root to list the component's exported pins, nets and sheet instance paths across units, with each mapped pin's KiCad 11 `pad`.
+With `live_schematic: true` and `scope: "project"`, lists the component's live pins and nets from KiCad 11's open schematic, with the same source fields, differences, and refusals as `get_net_connections`.
 
 #### `get_net_components`
 Get all components and pins on a named net, using saved-coordinate label attachment.
 With `scope: "project"`, pass the saved root to group KiCad's exported pins and sheet instance paths by reference, with each mapped pin's KiCad 11 `pad`.
+With `live_schematic: true` and `scope: "project"`, groups the net's live pins by component from KiCad 11's open schematic, with the same source fields, differences, and refusals as `get_net_connections`.
 
 #### `trace_from_point`
 Return nearby wires, labels, component pins and junction dots, and the primary net name at the saved coordinate.

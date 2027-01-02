@@ -4,18 +4,21 @@
 use super::*;
 use crate::tools::ServerConfig;
 use crate::tools::erc_severity::ERC_CHECKS;
+use crate::tools::live_schematic::failed;
 use copperpour_ipc::builders::pack_any;
 use copperpour_ipc::proto::kiapi::{
     self,
     common::{
         ApiResponse, ApiResponseStatus, ApiStatusCode,
         tasks::{StartTaskResponse, TaskState, TaskStatusResponse},
-        types::{DocumentType, Kiid, ProjectSpecifier, Vector2},
+        types::{DocumentType, Kiid, ProjectSpecifier, Vector2, document_specifier::Identifier},
     },
     schematic::tasks::{ErcTaskResult, StartErcTask},
 };
 use copperpour_tool_api::test_support::{MockIpcServer, fixture_path, result_json, served_call};
 use prost::Message;
+use serde_json::json;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const ROOT: &str = "5b9623a5-6d01-41fc-9865-e1bc779418c8";
@@ -440,7 +443,7 @@ async fn an_unreachable_kicad_is_refused() {
     let endpoint = crate::tools::IpcEndpoint::Address("inproc://copperpour-no-live-erc".into());
     let refused = with_ipc_classified(endpoint, |client| check_open(client, Path::new("a")));
     let failure = refused.await.unwrap().unwrap_err();
-    let body = result_json(&failed(&failure));
+    let body = result_json(&failed(&failure, &ERC));
     assert_eq!(body["error"]["kind"], "editor_unavailable", "{body:#}");
     assert_eq!(body["error"]["editor"], "schematic");
 }
