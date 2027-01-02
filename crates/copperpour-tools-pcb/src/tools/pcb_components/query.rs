@@ -115,16 +115,33 @@ fn opt_nonempty_str_list(
     Ok(Some(listed))
 }
 
+/// The keys of a listed pad, which `fields` chooses from.
+pub(super) const PAD_FIELDS: [&str; 12] = [
+    "number",
+    "net",
+    "x",
+    "y",
+    "rotation_deg",
+    "layers",
+    "pad_type",
+    "shape",
+    "size",
+    "drill",
+    "copper_layers",
+    "uuid",
+];
+
 /// The pads of `reference` that `pad_numbers` and `nets` list, in the order
 /// they were read: a pad is kept when its number is listed and its net is
 /// listed, and a list left out lists every pad. A pad whose saved net is
 /// null is on no listed net. A listed number or net that no pad of the
-/// footprint has is refused.
+/// footprint has is refused. `fields` then keeps only those keys of each pad.
 fn scope_pads(
     pads: Vec<serde_json::Value>,
     reference: &str,
     pad_numbers: Option<&[String]>,
     nets: Option<&[String]>,
+    fields: Option<&[String]>,
 ) -> Result<Vec<serde_json::Value>, CallToolResult> {
     let absent = |listed: &[String], key: &str| -> Vec<String> {
         listed
@@ -161,6 +178,12 @@ fn scope_pads(
     Ok(pads
         .into_iter()
         .filter(|pad| listed(pad, "number", pad_numbers) && listed(pad, "net", nets))
+        .map(|mut pad| {
+            if let (Some(fields), Some(pad)) = (fields, pad.as_object_mut()) {
+                pad.retain(|key, _| fields.contains(key));
+            }
+            pad
+        })
         .collect())
 }
 
@@ -186,6 +209,10 @@ pub(super) async fn handle_get_component_pads(
         Ok(nets) => nets,
         Err(refusal) => return Ok(refusal),
     };
+    let fields = match opt_nonempty_str_list(args, "fields") {
+        Ok(fields) => fields,
+        Err(refusal) => return Ok(refusal),
+    };
 
     // The board open in KiCad first: a part placed but not yet saved has no
     // pads in the file at all, so reading the file would either error or
@@ -208,8 +235,13 @@ pub(super) async fn handle_get_component_pads(
                 .iter()
                 .map(|pad| serde_json::to_value(pad).expect("IpcPad is serializable"))
                 .collect();
-            let items = match scope_pads(items, &reference, pad_numbers.as_deref(), nets.as_deref())
-            {
+            let items = match scope_pads(
+                items,
+                &reference,
+                pad_numbers.as_deref(),
+                nets.as_deref(),
+                fields.as_deref(),
+            ) {
                 Ok(items) => items,
                 Err(refusal) => return Ok(refusal),
             };
@@ -256,6 +288,7 @@ pub(super) async fn handle_get_component_pads(
                 &reference,
                 pad_numbers.as_deref(),
                 nets.as_deref(),
+                None,
             ) {
                 return Ok(refusal);
             }
@@ -405,7 +438,13 @@ pub(super) async fn handle_get_component_pads(
         value["net"] = net;
         pads.push(value);
     }
-    let pads = match scope_pads(pads, &reference, pad_numbers.as_deref(), nets.as_deref()) {
+    let pads = match scope_pads(
+        pads,
+        &reference,
+        pad_numbers.as_deref(),
+        nets.as_deref(),
+        fields.as_deref(),
+    ) {
         Ok(pads) => pads,
         Err(refusal) => return Ok(refusal),
     };

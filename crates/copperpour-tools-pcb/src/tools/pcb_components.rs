@@ -76,7 +76,7 @@ use placement::{
     handle_place_component, handle_rotate_component, handle_set_component_placements,
 };
 use query::{
-    handle_find_component, handle_get_board_2d_view, handle_get_component_list,
+    PAD_FIELDS, handle_find_component, handle_get_board_2d_view, handle_get_component_list,
     handle_get_component_pads, handle_get_pad_position,
 };
 use repair::handle_repair_corrupted_footprints;
@@ -488,7 +488,7 @@ pub fn tools() -> Vec<ToolDef> {
              but unreadable; treat null as an error, not as an unconnected pad. \
              'pad_numbers' and 'nets' list only those pads, given both a pad must meet both, and \
              a number or net no pad of the footprint has is refused; 'pad_count' counts the pads \
-             listed.",
+             listed. 'fields' lists only those keys of each pad.",
             json!({
                 "type": "object",
                 "properties": {
@@ -507,6 +507,13 @@ pub fn tools() -> Vec<ToolDef> {
                         "minItems": 1,
                         "uniqueItems": true,
                         "description": "Only the pads on these nets, e.g. [\"GND\", \"VCC\"]"
+                    },
+                    "fields": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": PAD_FIELDS },
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "description": "Only these keys of each pad; all when left out"
                     },
                     "board_source": crate::tools::board_source::board_source_schema()
                 },
