@@ -1425,7 +1425,7 @@ Copper whose solder mask is open keeps its mask and own margin in the copy; KiCa
 
 #### `get_board_2d_view`
 Render the saved board with kicad-cli and return a JSON report with its provenance, then the PNG.
-This is the 3-D render viewed from the top, not a layer plot, and takes no layer selection — use `export_svg` for layer-aware output.
+This is the 3-D render viewed from the top, not a layer plot, and takes no layer selection — use `render_board_png` for layer-aware output.
 
 ### `pcb_routing` · 14 tools
 **Purpose:** Traces, vias, pad nets, differential pairs, and copying a routing pattern.
@@ -2016,7 +2016,7 @@ Use explicit moves for justified score-neutral changes.
 ---
 
 ### `pcb_export` · 13 tools
-**Purpose:** Drawing-sheet fit, Gerber, PDF, SVG, 3D model, BOM, netlist, pick-and-place, DXF/GenCAD/IPC-2581/ODB++.
+**Purpose:** Drawing-sheet fit, Gerber, PDF, SVG, PNG, visual baselines, 3D model, BOM, netlist, pick-and-place, DXF/GenCAD/IPC-2581/ODB++.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_export.rs`](crates/copperpour-tools-pcb/src/tools/pcb_export.rs)
 
 #### `check_board_page_fit`
@@ -2037,6 +2037,28 @@ A layer KiCad does not know or the board does not have refuses the call.
 Export selected PCB layers to one SVG file using kicad-cli, optionally in black and white.
 Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts.
 A layer KiCad does not know or the board does not have refuses the call.
+
+#### `render_board_png`
+Render layers of the saved board to PNG: a kicad-cli plot rasterized in-process, in KiCad's built-in colours whatever theme the user set.
+Returns the path, the pixel dimensions, the `region` drawn and provenance; `inline` adds the image so the caller can look at it.
+Draws the whole board, one `region` in board mm, or one footprint, by `reference`, with 2 mm around it.
+A region grows to hold whole any stroke-font text at least half inside it.
+`side` picks the default layers, and the back is drawn as the board looks from there, left and right exchanged; it defaults to the side the footprint is on.
+A region wholly outside the box around the outline and the plotted items, a picture too tall at `width_px`, a `reference` the board does not have, and an `output` that names a KiCad file are `invalid_argument`, and no PNG is written.
+A `reference` several footprints share is `ambiguous_target`, listing each KIID: pass the one to draw as `kiid`, or get `stale_target` if it is no longer one of them.
+Zone fills are drawn as saved.
+Outline-font text is drawn with the fonts KiCad finds on the machine.
+
+#### `set_board_visual_baseline`
+Capture the current render of one `side` of the saved board as its visual baseline under the project's `.copperpour/baselines/`.
+Draws the whole board as `render_board_png` does, and records the layers, the region, the source hash and the renderer identity.
+Board, layer and kicad-cli refusals are those of `render_board_png`, and leave the stored baseline as it was; so does a folder that takes no file, `invalid_argument` on `board`.
+
+#### `compare_board_visual_baseline`
+Re-render the saved board with the layers, region and width of the side's baseline and report pixel drift vs a 2% threshold, as `compare_visual_baseline` does for a sheet.
+`outside_region` true means the board now reaches outside the baseline's region, where neither picture shows it, and is `DRIFT` whatever the pixels say.
+"No baseline stored" is an explicit result.
+A layer the board no longer has is `plan_blocked`, and stored data that cannot be used is `malformed_file`; setting the baseline again clears both.
 
 #### `export_3d`
 Export the PCB as a 3D model using kicad-cli, with explicit control over unspecified footprint models.

@@ -1,5 +1,7 @@
 pub mod autorouting;
+mod board_baseline;
 mod board_mask_settings;
+mod board_render;
 mod board_stackup;
 mod board_stackup_set;
 mod board_stackup_table;

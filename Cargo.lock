@@ -553,6 +553,7 @@ dependencies = [
  "anyhow",
  "axum",
  "copperpour-ipc",
+ "copperpour-render",
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "dirs",

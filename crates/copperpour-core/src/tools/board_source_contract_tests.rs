@@ -2688,6 +2688,10 @@ fn write_fake_export_cli(dir: &Path) -> PathBuf {
              mkdir -p \"$out\"\n\
              printf '0\\nEOF\\n' > \"$out/${stem}-F_Cu.dxf\"\n\
              ;;\n\
+           pcb:export:svg)\n\
+             mkdir -p \"$(dirname \"$out\")\"\n\
+             printf '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"297mm\" height=\"210mm\"/>\\n' > \"$out\"\n\
+             ;;\n\
            pcb:drc:*)\n\
              printf '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}\\n' > \"$out\"\n\
              ;;\n\
@@ -3098,6 +3102,15 @@ async fn stage5_cli_export_and_render_tools_disclose_saved_snapshot_provenance()
             json!({ "board": board_str, "output": out.join("lock.zip").to_string_lossy() }),
         ),
         ("get_board_2d_view", json!({ "board": board_str })),
+        (
+            "render_board_png",
+            json!({ "board": board_str, "output": out.join("render.png").to_string_lossy() }),
+        ),
+        ("set_board_visual_baseline", json!({ "board": board_str })),
+        (
+            "compare_board_visual_baseline",
+            json!({ "board": board_str }),
+        ),
     ] {
         let result = scene.call_with(tool, args).await;
         assert!(!result.is_error, "{tool}: {}", text_of(&result));
@@ -3192,6 +3205,15 @@ async fn stage5_cli_export_and_render_tools_disclose_after_live_observation() {
             json!({ "board": board_str, "output": out.join("board.pos.csv").to_string_lossy() }),
         ),
         ("get_board_2d_view", json!({ "board": board_str })),
+        (
+            "render_board_png",
+            json!({ "board": board_str, "output": out.join("render.png").to_string_lossy() }),
+        ),
+        ("set_board_visual_baseline", json!({ "board": board_str })),
+        (
+            "compare_board_visual_baseline",
+            json!({ "board": board_str }),
+        ),
     ] {
         let result = scene.call_with(tool, args).await;
         assert!(!result.is_error, "{tool}: {}", text_of(&result));
