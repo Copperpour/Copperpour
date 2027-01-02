@@ -1,0 +1,7 @@
+# For any `fab_house` without a profile of its own.
+schema_version = 1
+id = "generic"
+fab_house = "generic"
+
+[[limits.track_width]]
+min_mm = 0.15

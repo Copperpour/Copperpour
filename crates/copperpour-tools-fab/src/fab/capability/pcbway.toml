@@ -1,0 +1,6 @@
+schema_version = 1
+id = "pcbway"
+fab_house = "PCBWay"
+
+[[limits.track_width]]
+min_mm = 0.1

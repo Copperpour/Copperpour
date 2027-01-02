@@ -1,0 +1,6 @@
+schema_version = 1
+id = "oshpark"
+fab_house = "OSH Park"
+
+[[limits.track_width]]
+min_mm = 0.152

@@ -123,9 +123,11 @@ HTTP client or names a vendor host, it can't be in the offline build.
 
 A fab house that differs only in limits or prices is one `FabProfile` in
 `PROFILES` (`crates/copperpour-tools-fab/src/fab/mod.rs`): its `fab_house` id in
-lower case (a caller's value matches it in any case), its minimum trace width in
-1 oz copper (and one for multilayer boards, if it publishes one), a `CostModel`,
-and `AssemblyFormat::KicadNative`. Give the `CostModel` a `source` naming where
+lower case (a caller's value matches it in any case), its limits, a `CostModel`,
+and `AssemblyFormat::KicadNative`. The limits are a file in `fab/capability/`
+([format](FAB_PROFILES.md)) whose `track_width` covers every board in 1 oz copper,
+with a `static` in `fab/capability.rs`. Name the fab's page in it, not its
+address: the offline build may hold no vendor host. Give the `CostModel` a `source` naming where
 its prices come from and when; without one, `estimate_cost` marks the estimate
 approximate. Name the new id in the `fab_house` descriptions of
 `export_manufacturing_package`, `validate_for_manufacturing`,

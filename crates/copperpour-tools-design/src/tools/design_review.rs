@@ -6,6 +6,8 @@
 //! These tools work on the S-expression files directly — no KiCAD running required.
 
 use super::cli;
+use super::fab_profile_jlcpcb::{Limits, Unchecked};
+use crate::fab::capability::Limit;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::sch_connectivity::{
@@ -115,12 +117,14 @@ pub fn tools() -> Vec<ToolDef> {
              inspect silkscreen geometry), and compares the minimum track width rule in the \
              same-stem `.kicad_pro` beside the board against the selected fab profile's limit \
              (not routed track widths; once the board is read, `diagnostics` says when it \
-             could not be read). With profile 'jlcpcb_2layer' it also measures the saved \
-             board against JLCPCB's 2-layer limits: overlapping holes, hole-to-hole webs, \
-             hole-to-board-edge webs (a limit derived from published tolerances), solder-mask \
-             bridges between openings, and silkscreen line width and text size. Each check names \
-             its limit and source and lists in `not_measured` what it could not measure; without \
-             findings the board passes only if `profile.complete` is true.",
+             could not be read). With profile 'jlcpcb_2layer', or a file of your own fab's limits \
+             in profile_path, it also measures the saved board against the profile's limits: \
+             overlapping holes, hole-to-hole webs, hole-to-board-edge webs (JLCPCB's is derived \
+             from published tolerances), solder-mask bridges between openings, and silkscreen \
+             line width and text size. Each check names its limit and source and lists in \
+             `not_measured` what it could not measure; `profile.not_measured` lists the limits \
+             no check compared, those the profile leaves out included. Without findings the \
+             board meets the limits the profile gives only if `profile.complete` is true.",
             json!({
                 "type": "object",
                 "properties": {
@@ -135,10 +139,14 @@ pub fn tools() -> Vec<ToolDef> {
                         "enum": ["jlcpcb_2layer"],
                         "description": "Fab limits to measure the board against: 'jlcpcb_2layer' (JLCPCB 2-layer, 1 oz, from its capabilities page); fab_house must then be omitted or 'jlcpcb'. Omitted, only the basic checks run"
                     },
+                    "profile_path": {
+                        "type": "string",
+                        "description": "Path to a .toml or .json file of your fab's limits, in place of profile and fab_house (format: docs/FAB_PROFILES.md). Its track width replaces fab_house's"
+                    },
                     "solder_mask_color": {
                         "type": "string",
                         "enum": ["Green", "Red", "Yellow", "Blue", "Purple", "Black", "White"],
-                        "description": "Solder mask colour for the profile's bridge limit, only with profile; default the colour in the board's stackup, else green"
+                        "description": "Solder mask colour for the profile's bridge limit, only with profile or profile_path; default the colour in the board's stackup, else green"
                     }
                 },
                 "required": ["board"]
@@ -732,15 +740,28 @@ fn pool_global_rail_findings(findings: Vec<Value>, bodies: &[(String, Value)]) -
 
 // ─── Manufacturing audit ─────────────────────────────────────────────────────
 
+/// Three decimals, or all of a caller's own limit that has more: 0.152 is under
+/// 6 mil, 0.1524.
+fn shown_mm(mm: f64) -> String {
+    let short = format!("{mm:.3}");
+    if short.parse() == Ok(mm) {
+        short
+    } else {
+        mm.to_string()
+    }
+}
+
 async fn handle_audit_manufacturing(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
-    let limits_profile = match &args["profile"] {
+    let built_in = match &args["profile"] {
         Value::Null => None,
-        Value::String(id) if id == super::fab_profile_jlcpcb::PROFILE_ID => Some(id.as_str()),
+        Value::String(id) if id == super::fab_profile_jlcpcb::PROFILE_ID => {
+            Some(&*crate::fab::capability::JLCPCB_2LAYER)
+        }
         _ => {
             return Ok(invalid_arg(
                 "profile",
@@ -763,7 +784,18 @@ async fn handle_audit_manufacturing(
             ));
         }
     };
-    if limits_profile.is_some() && !fab_house.eq_ignore_ascii_case("jlcpcb") {
+    let profile_path = args["profile_path"].as_str().map(Path::new);
+    if profile_path.is_some() {
+        for field in ["profile", "fab_house"] {
+            if !args[field].is_null() {
+                return Ok(invalid_arg(
+                    field,
+                    "the file in profile_path names its own fab house and limits; omit one of the two",
+                ));
+            }
+        }
+    }
+    if built_in.is_some() && !fab_house.eq_ignore_ascii_case("jlcpcb") {
         return Ok(invalid_arg(
             "fab_house",
             format!(
@@ -771,12 +803,20 @@ async fn handle_audit_manufacturing(
             ),
         ));
     }
-    if limits_profile.is_none() && mask_color.is_some() {
+    if built_in.is_none() && profile_path.is_none() && mask_color.is_some() {
         return Ok(invalid_arg(
             "solder_mask_color",
-            "only the 'jlcpcb_2layer' profile uses it; pass profile too",
+            "only a profile uses it; pass profile or profile_path too",
         ));
     }
+    let custom = match profile_path.map(crate::fab::capability::read_profile) {
+        None => None,
+        Some(Ok(profile)) => Some(profile),
+        Some(Err(refusal)) => return Ok(refusal),
+    };
+    let fab_house = custom
+        .as_ref()
+        .map_or(fab_house, |profile| profile.fab_house.as_str());
     info!(target: "copperpour_core::tools::design_review", board = %board_path.display(), fab_house = %fab_house, "[BETA] Running DFM audit");
 
     let content = tokio::fs::read_to_string(&board_path).await?;
@@ -784,9 +824,27 @@ async fn handle_audit_manufacturing(
 
     let mut findings = Vec::new();
 
-    let profile = crate::fab::profile(fab_house);
-    let min_trace = profile.min_trace_mm(copperpour_sexp::layers::copper_layer_count(&tree));
-    let generic_note = profile.generic_note(fab_house);
+    let limits = custom
+        .as_ref()
+        .or(built_in)
+        .map(|profile| Limits::of(profile, &tree));
+    // The built-in profile leaves the track width to its fab house.
+    let (min_trace, generic_note, mut track_unchecked) = match &limits {
+        Some(limits) if custom.is_some() => (
+            limits.row(Limit::TrackWidth).map(|row| row.min_mm),
+            None,
+            limits.unchecked(Limit::TrackWidth, &[]),
+        ),
+        _ => {
+            let profile = crate::fab::profile(fab_house);
+            let copper_layers = copperpour_sexp::layers::copper_layer_count(&tree);
+            (
+                Some(profile.min_trace_mm(copper_layers)),
+                profile.generic_note(fab_house),
+                None,
+            )
+        }
+    };
     let capability_owner = if generic_note.is_some() {
         "the generic profile's"
     } else {
@@ -843,37 +901,48 @@ async fn handle_audit_manufacturing(
 
     // The minimum track width rule, which KiCad keeps in the project file
     let mut diagnostics = Vec::new();
-    let project_settings = match super::verification::project_min_track_width(&board_path) {
-        Ok(trace_min) => {
+    let rule = super::verification::project_min_track_width(&board_path);
+    let project_settings = match &rule {
+        Ok(_) => super::board_source::FROM_PROJECT_FILE,
+        Err(_) => super::board_source::FROM_UNAVAILABLE,
+    };
+    match (rule, min_trace) {
+        (Ok(trace_min), Some(min_trace)) => {
             if trace_min < min_trace {
+                let min_trace = shown_mm(min_trace);
                 findings.push(AuditFinding {
                     severity: "error",
                     category: "dfm",
                     component: None,
                     issue: format!(
                         "Configured minimum track width ({trace_min}mm) is below \
-                         {capability_owner} capability ({min_trace:.3}mm)"
+                         {capability_owner} capability ({min_trace}mm)"
                     ),
                     recommendation: format!(
-                        "Increase the minimum track width to at least {min_trace:.3}mm"
+                        "Increase the minimum track width to at least {min_trace}mm"
                     ),
                 });
             }
-            super::board_source::FROM_PROJECT_FILE
         }
-        Err(reason) => {
+        (Err(reason), Some(min_trace)) => {
+            track_unchecked = Some(Unchecked::new(
+                Limit::TrackWidth,
+                Some(min_trace),
+                "the project's minimum track width rule could not be read: see diagnostics",
+            ));
+            let min_trace = shown_mm(min_trace);
             diagnostics.push(json!({
                 "code": "min_track_width_not_compared",
                 "source": board_path.with_extension("kicad_pro").display().to_string(),
                 "message": format!(
                     "the configured minimum track width was not compared with {capability_owner} \
-                     capability ({min_trace:.3}mm): {reason}. Save the project with a minimum \
+                     capability ({min_trace}mm): {reason}. Save the project with a minimum \
                      track width (Board Setup > Design Rules > Constraints) beside the board"
                 )
             }));
-            super::board_source::FROM_UNAVAILABLE
         }
-    };
+        (_, None) => {}
+    }
 
     let mut findings: Vec<Value> = findings
         .iter()
@@ -881,7 +950,7 @@ async fn handle_audit_manufacturing(
         .collect::<Result<_, _>>()?;
     let mut profile_body = None;
     let mut custom_rules = super::board_source::FROM_UNAVAILABLE;
-    if limits_profile.is_some() {
+    if let Some(limits) = &limits {
         let rules = match tokio::fs::read_to_string(board_path.with_extension("kicad_dru")).await {
             Ok(text) => {
                 custom_rules = super::board_source::FROM_CUSTOM_RULES_FILE;
@@ -894,7 +963,8 @@ async fn handle_audit_manufacturing(
             rules,
             &super::dru_rules::RulesBoard::of(&tree),
         );
-        match super::fab_profile_jlcpcb::run(&tree, mask_color, mask_rules) {
+        match super::fab_profile_jlcpcb::run(&tree, limits, mask_color, mask_rules, track_unchecked)
+        {
             Ok(mut result) => {
                 if let Some(Value::Array(found)) = result.get_mut("findings").map(Value::take) {
                     findings.extend(found);
@@ -904,7 +974,14 @@ async fn handle_audit_manufacturing(
                 }
                 profile_body = Some(result);
             }
-            Err(reason) => return Ok(invalid_arg("profile", &reason)),
+            Err(reason) => {
+                let field = if custom.is_some() {
+                    "profile_path"
+                } else {
+                    "profile"
+                };
+                return Ok(invalid_arg(field, &reason));
+            }
         }
     }
 
@@ -912,10 +989,24 @@ async fn handle_audit_manufacturing(
     if let Some(note) = generic_note {
         summary.push_str(&format!(" {note}."));
     }
-    if profile_body.as_ref().is_some_and(|p| p["complete"] != true) {
-        summary.push_str(
-            " The jlcpcb_2layer profile could not measure everything: see each check's status and not_measured.",
-        );
+    if let Some(profile) = &profile_body {
+        let id = profile["id"].as_str().unwrap_or_default();
+        let omitted: Vec<&str> = profile["not_measured"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|limit| limit["reason"] == super::fab_profile_jlcpcb::NOT_GIVEN)
+            .filter_map(|limit| limit["what"].as_str())
+            .collect();
+        if !omitted.is_empty() {
+            let omitted = omitted.join(", ");
+            summary.push_str(&format!(" The {id} profile has no limit for {omitted}."));
+        }
+        if profile["complete"] != true {
+            summary.push_str(&format!(
+                " The {id} profile could not measure everything: see each check's status and not_measured."
+            ));
+        }
     }
     let mut sources = json!({
         "board": super::board_source::FROM_SAVED_BOARD,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::fab::capability::JLCPCB_2LAYER;
 use copperpour_sexp::parser::parse_sexp;
 
 /// Saved by KiCad 10.0.8's pcbnew; see its README.
@@ -21,6 +22,38 @@ const UNMEASURED: &str = include_str!(
 );
 
 const UNSHAPED: &str = "pads with a custom shape, or one that differs by layer";
+
+// The checks against the built-in profile, which most tests here are about.
+
+fn jlcpcb() -> Limits<'static> {
+    Limits {
+        profile: &JLCPCB_2LAYER,
+        copper_layers: 2,
+        copper_weight: None,
+    }
+}
+
+fn run(tree: &SexpNode, color: Option<&str>, mask_rules: NotMeasured) -> Result<Value, String> {
+    super::run(tree, &jlcpcb(), color, mask_rules, None)
+}
+
+fn check_holes(board: &Board) -> (Check, Check) {
+    let (overlap, spacing) = super::check_holes(board, &jlcpcb());
+    (overlap, spacing.unwrap())
+}
+
+fn check_hole_to_edge(board: &Board) -> Check {
+    super::check_hole_to_edge(board, &jlcpcb()).unwrap()
+}
+
+fn check_mask_bridges(board: &Board, color: Option<&str>) -> Check {
+    super::check_mask_bridges(board, &jlcpcb(), color).unwrap()
+}
+
+fn color_limit(color: Option<&str>) -> (f64, String) {
+    let (row, applies) = super::color_limit(&jlcpcb(), color);
+    (row.unwrap().min_mm, applies)
+}
 
 fn board() -> Board {
     read_board(&parse_sexp(BOARD).unwrap())
@@ -1019,4 +1052,387 @@ async fn arguments_that_contradict_the_profile_are_refused() {
     let (error, served) =
         audit(json!({"board": board, "profile": "jlcpcb_2layer", "fab_house": "JLCPCB"})).await;
     assert!(!error, "{served}");
+}
+
+// A caller's own profile.
+
+const EXAMPLE: &str = include_str!("../../../../examples/fab_profile.example.toml");
+const SIX_LAYERS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/reference_planes_kicad10.kicad_pcb");
+
+/// A profile read from a file that gives `limits`.
+fn custom(limits: Value) -> CapabilityProfile {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fab.json");
+    let file = json!({ "schema_version": 1, "id": "own", "fab_house": "Own", "limits": limits });
+    std::fs::write(&path, file.to_string()).unwrap();
+    crate::fab::capability::read_profile(&path).unwrap()
+}
+
+fn run_custom(content: &str, color: Option<&str>, limits: Value) -> Value {
+    let profile = custom(limits);
+    let tree = parse_sexp(content).unwrap();
+    let limits = Limits::of(&profile, &tree);
+    super::run(&tree, &limits, color, NotMeasured::default(), None).unwrap()
+}
+
+/// `{limit: reason}` of the profile's `not_measured`.
+fn reasons(profile: &Value) -> BTreeMap<&str, &str> {
+    let entries = profile["not_measured"].as_array().unwrap().iter();
+    entries
+        .map(|e| (e["what"].as_str().unwrap(), e["reason"].as_str().unwrap()))
+        .collect()
+}
+
+fn checks_run(profile: &Value) -> Vec<&str> {
+    let checks = profile["checks"].as_array().unwrap().iter();
+    checks.map(|c| c["check"].as_str().unwrap()).collect()
+}
+
+/// The built-in profile holds no figure for these, and a caller is told.
+#[tokio::test]
+async fn limits_the_built_in_profile_leaves_out_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, BOARD).unwrap();
+    let (error, body) = audit(json!({"board": board, "profile": "jlcpcb_2layer"})).await;
+    assert!(!error, "{body}");
+    assert_eq!(body["profile"]["complete"], true);
+    let mut missed = reasons(&body["profile"]);
+    // There is no project beside the board.
+    assert!(missed.remove("track_width").unwrap().contains("could not"));
+    assert_eq!(
+        missed,
+        BTreeMap::from([
+            ("annular_width", NOT_GIVEN),
+            ("clearance", NOT_GIVEN),
+            ("drill_diameter", NOT_GIVEN),
+        ])
+    );
+    let summary = body["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("has no limit for clearance, drill_diameter, annular_width."),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_callers_profile_sets_every_limit_it_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    let profile = dir.path().join("acme.toml");
+    std::fs::write(&board, SHAPES).unwrap();
+    std::fs::write(&profile, EXAMPLE).unwrap();
+    let arguments = json!({"board": board, "profile_path": profile, "solder_mask_color": "Green"});
+    let track = |body: &Value| -> Vec<String> {
+        let found = body["findings"].as_array().unwrap().iter();
+        let issues = found.filter_map(|f| f["issue"].as_str());
+        let track = issues.filter(|issue| issue.contains("minimum track width"));
+        track.map(str::to_string).collect()
+    };
+
+    // Without a project there is no track width rule to compare.
+    let (error, body) = audit(arguments.clone()).await;
+    assert!(!error, "{body}");
+    assert!(reasons(&body["profile"])["track_width"].contains("could not be read"));
+    assert_eq!(body["profile"]["not_measured"][0]["limit_mm"], 0.127);
+
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+    ))
+    .unwrap();
+    project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.12);
+    std::fs::write(board.with_extension("kicad_pro"), project.to_string()).unwrap();
+    let (error, body) = audit(arguments).await;
+    assert!(!error, "{body}");
+    assert_eq!(body["fab_house"], "Acme PCB");
+    assert_eq!(
+        track(&body),
+        ["Configured minimum track width (0.12mm) is below Acme PCB capability (0.127mm)"]
+    );
+    let mils = dir.path().join("mils.toml");
+    std::fs::write(&mils, EXAMPLE.replacen("0.127", "0.1524", 1)).unwrap();
+    project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.152);
+    std::fs::write(board.with_extension("kicad_pro"), project.to_string()).unwrap();
+    let (_, rounded) = audit(json!({"board": board, "profile_path": mils})).await;
+    assert_eq!(
+        track(&rounded),
+        ["Configured minimum track width (0.152mm) is below Acme PCB capability (0.1524mm)"]
+    );
+
+    let served = &body["profile"];
+    assert_eq!(served["id"], "acme_standard");
+    assert_eq!(
+        served["source"],
+        json!({"page": "Acme PCB capability page, standard service"})
+    );
+    let spacing = summary(served, "hole_to_hole");
+    assert_eq!(
+        (&spacing["limit_mm"], &spacing["via_limit_mm"]),
+        (&json!(0.25), &json!(0.25))
+    );
+    assert_eq!(spacing["limit_source"], "Hole to hole: 0.25 mm");
+    let issues = body["findings"].as_array().unwrap().iter();
+    let via = issues
+        .filter(|f| f["check"] == "hole_to_hole")
+        .map(|f| f["issue"].as_str().unwrap())
+        .find(|issue| issue.contains("via"))
+        .unwrap();
+    assert!(
+        via.ends_with("0.199 mm apart, under Acme PCB's 0.25 mm"),
+        "{via}"
+    );
+    let silk = summary(served, "silkscreen");
+    assert_eq!(
+        (&silk["limit_mm"], &silk["text_height_limit_mm"]),
+        (&json!(0.12), &Value::Null)
+    );
+
+    // It gives a drill diameter, which nothing here measures.
+    assert_eq!(served["complete"], false);
+    let missed = reasons(served);
+    assert_eq!(
+        missed.keys().copied().collect::<Vec<_>>(),
+        [
+            "annular_width",
+            "clearance",
+            "drill_diameter",
+            "silkscreen_text_height"
+        ]
+    );
+    assert!(missed["drill_diameter"].contains("run_drc"), "{missed:?}");
+    let text = body["summary"].as_str().unwrap();
+    assert!(text.contains("found for Acme PCB."), "{text}");
+    assert!(!text.contains("generic"), "{text}");
+}
+
+#[test]
+fn a_profile_runs_only_the_checks_it_has_limits_for() {
+    let profile = run_custom(
+        SHAPES,
+        None,
+        json!({ "silkscreen_line_width": [{ "min_mm": 0.15 }] }),
+    );
+    // An overlap is a fault whatever the limits.
+    assert_eq!(checks_run(&profile), ["hole_overlap", "silkscreen"]);
+    assert!(found(&profile, "silkscreen_text_height").is_empty());
+    assert!(!found(&profile, "silkscreen_line_width").is_empty());
+    assert_eq!(profile["complete"], true);
+    assert_eq!(reasons(&profile).len(), 8);
+
+    // Two vias have a limit here, a via and a pad none.
+    let profile = run_custom(
+        SHAPES,
+        None,
+        json!({ "via_hole_to_hole": [{ "min_mm": 0.2 }] }),
+    );
+    assert_eq!(components(&profile, "hole_to_hole"), ["via, via"]);
+    assert_eq!(summary(&profile, "hole_to_hole")["limit_mm"], Value::Null);
+}
+
+/// A via limit above the pad limit still reaches every pair under it.
+#[test]
+fn the_larger_of_the_two_hole_limits_sets_the_search() {
+    let via = |x: f64| Hole {
+        via: true,
+        plated: true,
+        ..hole("via", (x, 0.0), 0.2)
+    };
+    let board = Board {
+        copper_layers: 2,
+        // Webs of 0.1 mm between the pads and 0.4 mm between the vias.
+        holes: vec![
+            hole("H1", (-5.0, 0.0), 0.2),
+            hole("H2", (-4.7, 0.0), 0.2),
+            via(0.0),
+            via(0.6),
+        ],
+        ..Board::default()
+    };
+    let profile = custom(json!({
+        "hole_to_hole": [{ "min_mm": 0.05 }],
+        "via_hole_to_hole": [{ "min_mm": 0.5 }],
+    }));
+    let limits = Limits {
+        profile: &profile,
+        ..jlcpcb()
+    };
+    let (_, spacing) = super::check_holes(&board, &limits);
+    let found = spacing.unwrap().findings;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["detail"]["limit_mm"], 0.5);
+}
+
+#[test]
+fn the_copper_weight_of_a_board_picks_its_rows() {
+    let limits = json!({
+        "hole_to_edge": [{ "min_mm": 0.3, "max_copper_weight_oz": 1 }, { "min_mm": 0.5 }],
+        "silkscreen_line_width": [{ "min_mm": 0.12, "max_copper_weight_oz": 1 }, { "min_mm": 0.2 }],
+    });
+    // Without the project's outline the edge check still names its limit.
+    let picked = |content: &str| {
+        let profile = run_custom(content, None, limits.clone());
+        let limit = |check: &str| summary(&profile, check)["limit_mm"].as_f64().unwrap();
+        let picked = (limit("hole_to_edge"), limit("silkscreen"));
+        (picked, profile)
+    };
+    let heavy = |content: &str, nth: usize| {
+        let (at, _) = content.match_indices("(thickness 0.035)").nth(nth).unwrap();
+        let (before, after) = content.split_at(at);
+        before.to_string() + &after.replacen("0.035", "0.07", 1)
+    };
+    assert_eq!(picked(SIX_LAYERS).0, (0.3, 0.12));
+    assert_eq!(picked(&heavy(SIX_LAYERS, 0)).0, (0.5, 0.2));
+    // An inner layer is under no silkscreen.
+    assert_eq!(picked(&heavy(SIX_LAYERS, 2)).0, (0.5, 0.12));
+
+    // No stackup, or one that does not give every layer: 1 oz, and not sure.
+    let (limits_used, profile) = picked(BOARD);
+    assert_eq!(limits_used, (0.3, 0.12));
+    assert_eq!(profile["complete"], false);
+    let missed = reasons(&profile);
+    assert!(missed["hole_to_edge"].contains("1 oz was taken"));
+    let unset = SIX_LAYERS.replacen("(thickness 0.035)", "", 1);
+    assert!(reasons(&picked(&unset).1)["hole_to_edge"].contains("1 oz was taken"));
+}
+
+#[test]
+fn a_limit_whose_check_could_not_run_is_not_measured() {
+    let open = SHAPES.replace("(layer \"Edge.Cuts\")", "(layer \"Dwgs.User\")");
+    let limits = json!({
+        "hole_to_edge": [{ "min_mm": 0.3 }],
+        "hole_to_hole": [{ "min_mm": 0.3 }],
+    });
+    let profile = run_custom(&open, None, limits);
+    assert_eq!(profile["complete"], false);
+    let missed = reasons(&profile);
+    assert!(missed["hole_to_edge"].contains("could not measure anything"));
+    assert!(!missed.contains_key("hole_to_hole"), "{missed:?}");
+}
+
+#[test]
+fn a_limit_without_a_figure_for_the_board_is_not_measured() {
+    let profile = run_custom(
+        SIX_LAYERS,
+        None,
+        json!({
+            "hole_to_edge": [{ "min_mm": 0.3, "max_copper_layers": 4 }],
+            "silkscreen_line_width": [{ "min_mm": 0.1 }],
+        }),
+    );
+    assert_eq!(checks_run(&profile), ["hole_overlap", "silkscreen"]);
+    assert_eq!(profile["complete"], false);
+    assert_eq!(
+        reasons(&profile)["hole_to_edge"],
+        "the profile has no figure for a 6-layer board with 1.00 oz copper"
+    );
+}
+
+#[test]
+fn a_side_whose_colour_has_no_figure_is_not_measured() {
+    let green =
+        json!({ "solder_mask_bridge": [{ "min_mm": 0.1, "solder_mask_colors": ["Green"] }] });
+    // Black in front; the back's own colour is none a fab house names.
+    let profile = run_custom(SHAPES, None, green.clone());
+    let sides = &summary(&profile, "solder_mask_bridge")["sides"];
+    assert_eq!(sides[0]["limit_mm"], Value::Null);
+    assert_eq!(sides[1]["limit_mm"], 0.1);
+    assert!(
+        found(&profile, "solder_mask_bridge")
+            .iter()
+            .all(|f| f["issue"].as_str().unwrap().contains("on the back"))
+    );
+    assert_eq!(profile["complete"], false);
+    assert!(reasons(&profile)["solder_mask_bridge"].ends_with("in black"));
+
+    let profile = run_custom(SHAPES, Some("Red"), green);
+    assert_eq!(checks_run(&profile), ["hole_overlap"]);
+    assert!(reasons(&profile)["solder_mask_bridge"].ends_with("in red"));
+
+    let any = json!({ "solder_mask_bridge": [{ "min_mm": 0.1 }] });
+    let profile = run_custom(SHAPES, Some("Red"), any);
+    let sides = &summary(&profile, "solder_mask_bridge")["sides"];
+    assert_eq!(sides[0]["limit_applies_to"], "any colour");
+    assert_eq!(profile["complete"], true);
+}
+
+/// The project's rule is then compared with nothing, not with a built-in fab's.
+#[tokio::test]
+async fn a_profile_without_a_track_width_says_it_was_not_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    let profile = dir.path().join("own.json");
+    std::fs::write(&board, BOARD).unwrap();
+    let file = json!({
+        "schema_version": 1, "id": "own", "fab_house": "JLCPCB",
+        "limits": { "silkscreen_line_width": [{ "min_mm": 0.01 }] },
+    });
+    std::fs::write(&profile, file.to_string()).unwrap();
+    let (error, body) = audit(json!({"board": board, "profile_path": profile})).await;
+    assert!(!error, "{body}");
+    assert_eq!(reasons(&body["profile"])["track_width"], NOT_GIVEN);
+    assert_eq!(body["diagnostics"], json!([]));
+    assert_eq!(body["profile"]["complete"], true);
+    let summary = body["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("The own profile has no limit for track_width, clearance,"),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_file_the_audit_cannot_use_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, BOARD).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let good = write("good.toml", EXAMPLE);
+    let typo = write("typo.toml", &EXAMPLE.replacen("min_mm", "min_m", 1));
+    let four = write(
+        "four.toml",
+        &EXAMPLE.replacen("fab_house", "copper_layers = 4\nfab_house", 1),
+    );
+    for (arguments, kind, names) in [
+        (
+            json!({"profile_path": good, "profile": "jlcpcb_2layer"}),
+            "invalid_argument",
+            "profile_path",
+        ),
+        (
+            json!({"profile_path": good, "fab_house": "jlcpcb"}),
+            "invalid_argument",
+            "profile_path",
+        ),
+        (
+            json!({"profile_path": 5}),
+            "invalid_argument",
+            "profile_path",
+        ),
+        (
+            json!({"profile_path": typo}),
+            "malformed_file",
+            "limits.track_width[0].min_m: unknown field",
+        ),
+        (
+            json!({"profile_path": dir.path().join("gone.toml")}),
+            "file_not_found",
+            "gone.toml",
+        ),
+        (
+            json!({"profile_path": four}),
+            "invalid_argument",
+            "4-layer limits, and this board has 2 copper layers",
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["board"] = json!(board);
+        let (error, refused) = audit(arguments).await;
+        assert!(error, "{refused}");
+        assert_eq!(refused["error"]["kind"], kind, "{refused}");
+        assert!(refused.to_string().contains(names), "{refused}");
+    }
 }

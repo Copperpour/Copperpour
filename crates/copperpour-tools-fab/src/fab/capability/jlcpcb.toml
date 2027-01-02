@@ -1,0 +1,16 @@
+schema_version = 1
+id = "jlcpcb"
+fab_house = "JLCPCB"
+
+[source]
+page = "JLCPCB PCB capabilities page"
+read = "2026-12-25"
+
+[[limits.track_width]]
+min_mm = 0.1
+max_copper_layers = 2
+source = "'Min. track width and spacing (1 oz)', 1- and 2-layer: 0.10 mm"
+
+[[limits.track_width]]
+min_mm = 0.09
+source = "'Min. track width and spacing (1 oz)', multilayer: 0.09 mm"
