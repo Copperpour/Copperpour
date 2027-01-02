@@ -548,6 +548,9 @@ Get all pins and labels on a named net.
 Drawn label attachment uses saved schematic coordinates and KiCad's one-unit allowance.
 Returns `malformed_file` if the pin geometry of a placed symbol cannot be resolved.
 With `scope: "project"`, pass the saved root to get KiCad's exported pins and sheet instance paths, without labels; a pin on a KiCad 11 pin map adds its `pad`.
+In that scope, `through_prefixes` (such as `["R", "FB"]`) goes on through the fitted two-pin parts with those reference prefixes and adds two lists of up to `limit` rows, nearest first, with full counts.
+`far_ends` lists the pins reached on other nets, each with the ordered parts on its path; the pins of a part that is not passed are far ends too.
+`stopped_at` lists the parts that lead to a net with a power symbol or a power pin, to a net already reached, or to an open end, each with its `reason`; a supply with neither mark is walked like a signal, and so can be one whose symbol is joined to none of its parts on the sheet that draws it.
 
 #### `get_net_connectivity`
 Return wires, labels, and T-junction locations for a named net.

@@ -361,6 +361,7 @@ fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
             name: "GND".to_owned(),
             sheets: sheets(),
             pads: [number.to_owned()].into(),
+            on_rail: true,
         };
         super::PinPaths::from([(key(number), placed)])
     };
@@ -375,6 +376,7 @@ fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
             let drawn = super::DrawnPin {
                 name: "GND".to_owned(),
                 sheets: sheets(),
+                on_rail: true,
             };
             assert_eq!(pads[pin], [(pin.1.clone(), drawn)].into());
         }
@@ -391,6 +393,7 @@ fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
     let drawn = super::DrawnPin {
         name: String::new(),
         sheets,
+        on_rail: false,
     };
     let pads = super::PadPins::from([(key.clone(), [("5".to_owned(), drawn)].into())]);
     let nets = super::ProjectNets {
@@ -398,6 +401,8 @@ fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
         pads,
         nets: Default::default(),
         no_connect: Default::default(),
+        power_pins: Default::default(),
+        power_symbols: Default::default(),
     };
     assert_eq!(nets.row(&key, "5").get("sheet_path"), Some(&Value::Null));
 }
@@ -439,6 +444,7 @@ fn a_pin_is_open_only_when_nothing_else_is_on_its_net() {
         let drawn = super::DrawnPin {
             name: format!("P{number}"),
             sheets: [ROOT.to_owned()].into(),
+            on_rail: false,
         };
         (pad(number), [((*number).to_owned(), drawn)].into())
     });
@@ -450,6 +456,8 @@ fn a_pin_is_open_only_when_nothing_else_is_on_its_net() {
             .map(|(net, numbers)| ((*net).to_owned(), numbers.iter().map(|n| pad(n)).collect()))
             .collect(),
         no_connect: ["/FLAGGED".to_owned(), "/FLAGGED_AND_WIRED".to_owned()].into(),
+        power_pins: Default::default(),
+        power_symbols: Default::default(),
     };
     let parts = read.into_parts();
     let mut pins: Vec<_> = parts["U1"]
@@ -829,6 +837,12 @@ async fn kicad_11_pins_sharing_a_pad_each_get_a_row() {
     }
     let net = ask(&h, &root, "get_net_connections", json!({"net":"R1_P1"})).await;
     assert_eq!(net["pins"], rows);
+    // Two pins, though on one pad: a part that leads back to its own net.
+    let args = json!({"net":"R1_P1", "through_prefixes":["R"]});
+    let traced = ask(&h, &root, "get_net_connections", args).await;
+    assert_eq!(traced["net"], "/R1_P1");
+    assert_eq!(traced["far_ends_count"], 0);
+    assert_eq!(lines(&traced, "stopped_at"), ["/R1_P1 R1 already_reached"]);
     let groups = ask(&h, &root, "get_net_components", json!({"net":"R1_P1"})).await;
     assert_eq!(
         groups["components"],
@@ -991,6 +1005,7 @@ fn a_pin_mapped_to_a_stacked_pad_answers_on_each_pad() {
         name: "OUT".to_owned(),
         sheets: [ROOT.to_owned()].into(),
         pads: ["[4,9]".to_owned()].into(),
+        on_rail: false,
     };
     let paths = super::PinPaths::from([(("U1".to_owned(), "4".to_owned()), placed)]);
     let exported = [
@@ -1003,7 +1018,225 @@ fn a_pin_mapped_to_a_stacked_pad_answers_on_each_pad() {
         let drawn = super::DrawnPin {
             name: "OUT".to_owned(),
             sheets: [ROOT.to_owned()].into(),
+            on_rail: false,
         };
         assert_eq!(pads[pad], [("4".to_owned(), drawn)].into());
+    }
+}
+
+const SERIES: &str = "/eff8ea8b-e072-4460-986b-84d9f7a59661";
+const FILTER: &str = "048c129b-9a0d-4602-bbac-a36345c57210";
+
+/// `series_path_kicad10` with KiCad's export of it. Its README draws the net.
+async fn series_path(dir: &Path) -> (McpHandler, PathBuf) {
+    for file in ["series_path.kicad_sch", "filter.kicad_sch"] {
+        let saved = core_fixture("series_path_kicad10").join(file);
+        fs::copy(saved, dir.join(file)).unwrap();
+    }
+    let xml = core_fixture("series_path_kicad10/series_path.xml");
+    let h = handler(dir, &format!("cp '{}' \"$5\"", xml.display())).await;
+    (h, dir.join("series_path.kicad_sch"))
+}
+
+async fn trace(net: &str, prefixes: &[&str]) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, root) = series_path(dir.path()).await;
+    let args = json!({"net":net, "through_prefixes":prefixes});
+    ask(&h, &root, "get_net_connections", args).await
+}
+
+/// A far end as `PIN NET THROUGH`, a stop as `NET THROUGH REASON`.
+fn lines(answer: &Value, list: &str) -> Vec<String> {
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let rows = answer[list].as_array().unwrap().iter();
+    rows.map(|row| {
+        let parts: Vec<_> = row["through"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text)
+            .collect();
+        let (net, through) = (text(&row["net"]), parts.join(","));
+        match list {
+            "far_ends" => format!(
+                "{}.{} {net} {through}",
+                text(&row["reference"]),
+                text(&row["pin"])
+            ),
+            _ => format!("{net} {through} {}", text(&row["reason"])),
+        }
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn a_path_runs_through_fitted_two_pin_parts_and_says_where_it_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, root) = series_path(dir.path()).await;
+    let net = ask(&h, &root, "get_net_connections", json!({"net":"/IN"})).await;
+    // RN1 is listed too, and has eight pins.
+    let args = json!({"net":"/IN", "through_prefixes":["R", "FB", "RN"]});
+    let traced = ask(&h, &root, "get_net_connections", args).await;
+    assert_eq!(traced["pins"], net["pins"]);
+    assert_eq!(
+        traced["far_ends"][5],
+        json!({
+            "reference":"U1", "pin":"1", "sheet_path":format!("{SERIES}/{FILTER}"),
+            "net":"/Filter/FILTERED", "through":["R1", "FB1"]
+        })
+    );
+    assert_eq!(
+        lines(&traced, "far_ends"),
+        [
+            "C1.2 /MID R1",
+            "C2.1 /Filter/FILTERED R1,FB1",
+            "R4.1 /Filter/FILTERED R1,FB1",
+            "R6.1 /Filter/FILTERED R1,FB1",
+            "RN1.1 /Filter/FILTERED R1,FB1",
+            "U1.1 /Filter/FILTERED R1,FB1",
+        ]
+    );
+    assert_eq!(
+        lines(&traced, "stopped_at"),
+        [
+            "SYS R2 power_symbol",
+            "/VRAW R8 power_symbol",
+            "/Filter/VIO R1,FB1,R3 power_pin",
+            "+5V/A R1,FB1,R7 power_symbol",
+            "unconnected-(R9-Pad2) R1,FB1,R9 open",
+        ]
+    );
+}
+
+/// C1 and R1 are in parallel. GND has a power symbol and a power input.
+#[tokio::test]
+async fn stops_are_nearest_first_and_a_parallel_part_is_one() {
+    let traced = trace("/Filter/FILTERED", &["R", "C", "FB"]).await;
+    assert_eq!(lines(&traced, "far_ends"), ["J1.1 /IN FB1,C1"]);
+    assert_eq!(
+        lines(&traced, "stopped_at"),
+        [
+            "GND C2 power_symbol",
+            "/Filter/VIO R3 power_pin",
+            "+5V/A R7 power_symbol",
+            "unconnected-(R9-Pad2) R9 open",
+            "/IN FB1,R1 already_reached",
+            "SYS FB1,C1,R2 power_symbol",
+            "/VRAW FB1,C1,R8 power_symbol",
+        ]
+    );
+}
+
+/// R50 and C3, in series, are in parallel with R5: R50 leads on to C3.
+#[tokio::test]
+async fn a_net_in_a_loop_is_no_open_end() {
+    let traced = trace("/Filter/DRIVE", &["R", "C"]).await;
+    assert_eq!(lines(&traced, "far_ends"), ["J1.3 OUT R5"]);
+    assert_eq!(
+        lines(&traced, "stopped_at"),
+        [
+            "/Filter/LEAD R50 already_reached",
+            "/Filter/LEAD R5,C3 already_reached",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_power_output_is_a_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, root) = series_path(dir.path()).await;
+    let xml = core_fixture("series_path_kicad10/series_path.xml");
+    let script = format!("sed 's/power_in/power_out/' '{}' > \"$5\"", xml.display());
+    let h = handler(dir.path(), &script).await;
+    let args = json!({"net":"/Filter/FILTERED", "through_prefixes":["R"]});
+    let traced = ask(&h, &root, "get_net_connections", args).await;
+    assert_eq!(lines(&traced, "stopped_at")[0], "/Filter/VIO R3 power_pin");
+}
+
+#[tokio::test]
+async fn a_power_net_the_caller_names_is_walked_from() {
+    let traced = trace("SYS", &["R"]).await;
+    assert_eq!(
+        lines(&traced, "far_ends"),
+        [
+            "C1.1 /IN R2",
+            "J1.1 /IN R2",
+            "C1.2 /MID R2,R1",
+            "FB1.1 /MID R2,R1",
+        ]
+    );
+    assert_eq!(lines(&traced, "stopped_at"), ["/VRAW R2,R8 power_symbol"]);
+}
+
+/// The global VRAW is not the `/VRAW` that holds the `PWR_FLAG`, and a global
+/// label alone is no supply.
+#[tokio::test]
+async fn a_global_label_is_a_signal_and_a_prefix_is_matched_whole() {
+    for (prefixes, far_ends) in [
+        (
+            &["R"][..],
+            [
+                "RT1.1 /Filter/DRIVE R5",
+                "U1.6 /Filter/DRIVE R5",
+                "C3.1 /Filter/LEAD R5,R50",
+            ],
+        ),
+        (
+            &["R", "RT"],
+            [
+                "U1.6 /Filter/DRIVE R5",
+                "C3.1 /Filter/LEAD R5,R50",
+                "TP4.1 VRAW R5,RT1",
+            ],
+        ),
+    ] {
+        let traced = trace("OUT", prefixes).await;
+        assert_eq!(lines(&traced, "far_ends"), far_ends);
+        assert_eq!(traced["stopped_at_count"], 0);
+    }
+}
+
+#[tokio::test]
+async fn the_limit_cuts_each_list_and_counts_it_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, root) = series_path(dir.path()).await;
+    for limit in [5, 0] {
+        let args = json!({"net":"/IN", "through_prefixes":["R", "FB"], "limit":limit});
+        let cut = ask(&h, &root, "get_net_connections", args).await;
+        assert_eq!(lines(&cut, "far_ends").len(), limit);
+        assert_eq!(lines(&cut, "stopped_at").len(), limit);
+        assert_eq!(cut["far_ends_count"], 6);
+        assert_eq!(cut["far_ends_truncated"], true);
+        assert_eq!(cut["stopped_at_count"], 5);
+        assert_eq!(cut["stopped_at_truncated"], limit < 5);
+        assert_eq!(cut["pins"].as_array().unwrap().len(), 5);
+    }
+}
+
+#[tokio::test]
+async fn a_trace_that_cannot_answer_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, root) = series_path(dir.path()).await;
+    for (args, field, reason) in [
+        (
+            json!({"net":"IN", "scope":"sheet", "through_prefixes":["R"]}),
+            "through_prefixes",
+            "applies only with scope \"project\"",
+        ),
+        (
+            json!({"net":"/IN", "limit":5}),
+            "limit",
+            "applies only with through_prefixes",
+        ),
+        // A whole reference is no prefix: R1 would read as R1, R10 to R19.
+        (
+            json!({"net":"/IN", "through_prefixes":["R", "R1", "L"]}),
+            "through_prefixes",
+            "no part has the prefix R1, L; the project's are C, FB, J, R, RN, RT, TP, U",
+        ),
+    ] {
+        let tool = "get_net_connections";
+        let err = refused(&h, &root, tool, args, "invalid_argument", reason).await;
+        assert_eq!(err["field"], field);
     }
 }
