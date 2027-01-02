@@ -17,6 +17,7 @@ pub mod open_schematics;
 pub mod saved_hierarchy;
 pub mod subsheet;
 pub mod title_block_args;
+pub mod visual_baseline;
 
 pub use title_block_args::{PAPER_SIZES, paper_dimensions};
 

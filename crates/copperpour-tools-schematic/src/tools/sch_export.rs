@@ -4,11 +4,11 @@
 //! `export_netlist_summary` and `fix_connectivity` operate directly on
 //! S-expression file content so they work without a running KiCAD instance.
 
-use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::cli_refusal::{CliInput, output_io_reason, output_name_refusal, output_refusal};
 use crate::tools::subsheet::{RootPlot, SubsheetError, subsheet_refusal};
+use crate::tools::visual_baseline::{MAX_VISUAL_WIDTH, VisualBaseline, visual_plan_blocked};
 use crate::tools::{
     ToolContext, ToolDef, get_path, invalid_arg, placed_pins, placed_pins_by_reference,
 };
@@ -271,8 +271,6 @@ fn report_root_plot(response: &mut serde_json::Value, from_root: Option<&RootPlo
     }
 }
 
-const MAX_VISUAL_WIDTH: u64 = 4096;
-
 async fn handle_render_png(
     args: &serde_json::Value,
     ctx: &ToolContext,
@@ -445,26 +443,12 @@ fn json_with_png(response: &serde_json::Value, png: Option<&[u8]>) -> CallToolRe
     result
 }
 
-/// Baseline storage for a sheet: `<project>/.copperpour/baselines/<stem>.png`
-/// plus a sibling json carrying the facts a compare needs. The project
-/// directory is the schematic's parent — baselines belong to the design they
-/// describe.
-fn baseline_paths(
-    sch_path: &std::path::Path,
-) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
-    let parent = sch_path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("schematic path has no parent directory"))?;
+/// The baseline of a sheet, named after its file.
+fn sheet_baseline(sch_path: &Path) -> anyhow::Result<VisualBaseline> {
     let stem = sch_path
         .file_stem()
-        .ok_or_else(|| anyhow::anyhow!("schematic path has no file name"))?
-        .to_string_lossy()
-        .into_owned();
-    let dir = crate::app_dirs::project_state_dir(parent).join("baselines");
-    Ok((
-        dir.join(format!("{stem}.png")),
-        dir.join(format!("{stem}.json")),
-    ))
+        .ok_or_else(|| anyhow::anyhow!("schematic path has no file name"))?;
+    VisualBaseline::new(sch_path, &stem.to_string_lossy())
 }
 
 async fn render_sheet_png(
@@ -544,40 +528,13 @@ async fn handle_baseline_set(
         Err(refusal) => return Ok(refusal),
     };
 
-    let (png_path, json_path) = baseline_paths(&sch_path)?;
-    std::fs::create_dir_all(png_path.parent().expect("baseline dir has parent"))?;
-    std::fs::write(&png_path, &rendered.png)?;
-
-    let source_sha256 = sha256_hex(&source_bytes);
-    let meta = json!({
-        "sheet": sch_path.display().to_string(),
-        "source_sha256": source_sha256,
-        "width_px": rendered.width_px,
-        "height_px": rendered.height_px,
-        "renderer": copperpour_render::RENDERER_ID,
-    });
-    std::fs::write(
-        &json_path,
-        format!("{}\n", serde_json::to_string_pretty(&meta)?),
-    )?;
-
-    // Report what was stored by re-reading it — the write is not its own witness.
-    let stored = std::fs::metadata(&png_path)?.len();
-    let mut response = json!({
-        "baseline_png": png_path.display().to_string(),
-        "baseline_meta": json_path.display().to_string(),
-        "png_bytes": stored,
-        "width_px": rendered.width_px,
-        "height_px": rendered.height_px,
-        "source_sha256": source_sha256,
-        "renderer": copperpour_render::RENDERER_ID,
-    });
+    let facts = json!({ "sheet": sch_path.display().to_string() });
+    let mut response = sheet_baseline(&sch_path)?
+        .store(&source_bytes, &rendered, facts)
+        .await?;
     report_root_plot(&mut response, from_root.as_ref());
     Ok(CallToolResult::json(&response))
 }
-
-/// Drift above this percentage of changed pixels is reported as DRIFT.
-const DRIFT_THRESHOLD_PCT: f64 = 2.0;
 
 async fn handle_baseline_compare(
     args: &serde_json::Value,
@@ -586,49 +543,25 @@ async fn handle_baseline_compare(
     let sch_path = get_path(args, "schematic")?;
     let inline_diff = args["inline_diff"].as_bool().unwrap_or(false);
 
-    let (png_path, json_path) = baseline_paths(&sch_path)?;
-    if !png_path.exists() || !json_path.exists() {
+    let baseline = sheet_baseline(&sch_path)?;
+    let facts = match baseline.facts()? {
+        Some(Ok(facts)) => facts,
+        Some(Err(refusal)) => return Ok(refusal),
         // An explicit result, not an error: "you have no baseline yet" is a
         // normal state the caller acts on by setting one.
-        return Ok(CallToolResult::json(&json!({
-            "status": "no_baseline",
-            "detail": "No stored baseline for this sheet; call set_visual_baseline first.",
-        })));
-    }
-
-    let meta: serde_json::Value = match serde_json::from_slice(&std::fs::read(&json_path)?) {
-        Ok(meta) => meta,
-        Err(error) => return Ok(malformed_baseline_metadata(&json_path, error.to_string())),
+        None => {
+            return Ok(CallToolResult::json(&json!({
+                "status": "no_baseline",
+                "detail": "No stored baseline for this sheet; call set_visual_baseline first.",
+            })));
+        }
     };
-    let baseline_width = meta["width_px"]
-        .as_u64()
-        .filter(|w| (1..=MAX_VISUAL_WIDTH).contains(w));
-    let Some(baseline_width) = baseline_width else {
-        return Ok(malformed_baseline_metadata(
-            &json_path,
-            format!("expected width_px as an integer in 1..={MAX_VISUAL_WIDTH}"),
-        ));
-    };
-
-    let mut warnings = Vec::new();
-    if meta["renderer"] != json!(copperpour_render::RENDERER_ID) {
-        warnings.push(format!(
-            "baseline_stale_renderer: baseline was rendered by {} but this binary renders \
-             with {} — pixel drift may be renderer drift; re-set the baseline to clear",
-            meta["renderer"],
-            copperpour_render::RENDERER_ID
-        ));
-    }
-
     let source_bytes = std::fs::read(&sch_path)?;
-    let current_sha = sha256_hex(&source_bytes);
-    let source_changed = meta["source_sha256"] != json!(current_sha);
 
-    // Compare at the BASELINE's width so pixel counts stay commensurable.
     let (rendered, from_root) = match render_sheet_png(
         ctx,
         &sch_path,
-        baseline_width as u32,
+        facts.width_px,
         None,
         &cli::SchematicSvgOptions::default(),
         "compare_visual_baseline",
@@ -638,76 +571,21 @@ async fn handle_baseline_compare(
         Ok(rendered) => rendered,
         Err(refusal) => return Ok(refusal),
     };
-    let baseline_png = std::fs::read(&png_path)?;
-    let diff = match copperpour_render::diff_pngs(&baseline_png, &rendered.png) {
-        Ok(diff) => diff,
-        Err(error) if error.downcast_ref() == Some(&copperpour_render::PngDecodeSource::Before) => {
-            let path = copperpour_sexp::paths::display_path(&png_path);
-            let reason = format!("{error:#}");
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::MalformedFile {
-                    path: path.clone(),
-                    reason: reason.clone(),
-                },
-                format!("Cannot decode stored baseline '{path}': {reason}. Re-set the baseline."),
-            ));
-        }
-        Err(error) => {
-            return Ok(visual_plan_blocked(
-                "compare_visual_baseline",
-                format!(
-                    "Cannot compare the current render of '{}': {error:#}",
-                    copperpour_sexp::paths::display_path(&sch_path)
-                ),
-            ));
-        }
+    let compared = baseline.compare(
+        &facts,
+        &source_bytes,
+        &rendered.png,
+        "compare_visual_baseline",
+    )?;
+    let mut response = match compared {
+        Ok(response) => response,
+        Err(refusal) => return Ok(refusal),
     };
-
-    // The threshold judges change against the DRAWING, not the mostly-blank
-    // page: a page-relative percentage under-reports by an order of
-    // magnitude on a normal sheet.
-    let status = if diff.changed_pct_of_content > DRIFT_THRESHOLD_PCT {
-        "DRIFT"
-    } else {
-        "PASS"
-    };
-    let mut response = json!({
-        "status": status,
-        "changed_pct_of_content": diff.changed_pct_of_content,
-        "content_pixels": diff.content_pixels,
-        "changed_pct_of_page": diff.changed_pct,
-        "changed_pixels": diff.changed_pixels,
-        "total_pixels": diff.total_pixels,
-        "threshold_pct": DRIFT_THRESHOLD_PCT,
-        "changed_bbox_px": diff.changed_bbox.map(|(x0, y0, x1, y1)| json!({
-            "x_min": x0, "y_min": y0, "x_max": x1, "y_max": y1
-        })),
-        "source_changed_since_baseline": source_changed,
-        "baseline_renderer": meta["renderer"],
-        "warnings": warnings,
-    });
     report_root_plot(&mut response, from_root.as_ref());
     Ok(json_with_png(
         &response,
         inline_diff.then_some(&rendered.png[..]),
     ))
-}
-
-fn malformed_baseline_metadata(path: &std::path::Path, reason: String) -> CallToolResult {
-    let path = copperpour_sexp::paths::display_path(path);
-    let message =
-        format!("Cannot use baseline metadata at '{path}': {reason}. Re-set the baseline.");
-    CallToolResult::error_kind(ToolErrorKind::MalformedFile { path, reason }, message)
-}
-
-fn visual_plan_blocked(operation: &str, message: String) -> CallToolResult {
-    CallToolResult::error_kind(
-        ToolErrorKind::PlanBlocked {
-            operation: operation.into(),
-            reasons: vec![message.clone()],
-        },
-        message,
-    )
 }
 
 async fn handle_export_pdf(
@@ -2160,7 +2038,8 @@ mod tests {
 
     #[test]
     fn baseline_paths_live_under_the_projects_state_dir() {
-        let (png, meta) = baseline_paths(std::path::Path::new("C:/proj/amp.kicad_sch")).unwrap();
+        let VisualBaseline { png, meta, .. } =
+            sheet_baseline(std::path::Path::new("C:/proj/amp.kicad_sch")).unwrap();
         assert!(
             png.to_string_lossy()
                 .replace('\\', "/")
@@ -2830,8 +2709,8 @@ mod svg_output_filename_tests {
         )
         .await;
         assert!(!is_error, "{body}");
-        let (png, metadata) = baseline_paths(&schematic).unwrap();
-        (cli, schematic, png, metadata)
+        let VisualBaseline { png, meta, .. } = sheet_baseline(&schematic).unwrap();
+        (cli, schematic, png, meta)
     }
 
     async fn assert_baseline_rasterization_refused(tool: &str) {

@@ -9,9 +9,9 @@ use crate::tools::cli::test_support::write_script;
 use base64::Engine as _;
 use std::path::Path;
 
-const BOARD: &str = "drc_ownership_j1.kicad_pcb";
+pub(in crate::tools) const BOARD: &str = "drc_ownership_j1.kicad_pcb";
 const BACK_PARTS: &str = "specctra_outline_back_turned.kicad_pcb";
-const PLOT: &[u8] =
+pub(in crate::tools) const PLOT: &[u8] =
     include_bytes!("../../../copperpour-core/tests/fixtures/drc_ownership_j1_front_kicad10.svg");
 /// The board's outline to the edge of its 0.05 mm pen.
 const OUTLINE: Region = Region {
@@ -21,25 +21,25 @@ const OUTLINE: Region = Region {
     y_max: 100.025,
 };
 
-struct Case {
+pub(in crate::tools) struct Case {
     dir: tempfile::TempDir,
-    board: PathBuf,
+    pub(in crate::tools) board: PathBuf,
 }
 
 impl Case {
-    fn new(board: &str) -> Self {
+    pub(in crate::tools) fn new(board: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("board.kicad_pcb");
         std::fs::copy(fixture_path(board), &path).unwrap();
         Self { dir, board: path }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(in crate::tools) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
     /// A kicad-cli that records its arguments, plots `plot`, then runs `after`.
-    fn cli(&self, plot: &[u8], after: [&str; 2]) -> PathBuf {
+    pub(in crate::tools) fn cli(&self, plot: &[u8], after: [&str; 2]) -> PathBuf {
         let source = self.path("plot.svg");
         std::fs::write(&source, plot).unwrap();
         let [source, argv] = [source, self.path("argv.txt")].map(|path| path.display().to_string());
@@ -55,7 +55,16 @@ impl Case {
         )
     }
 
-    async fn call(&self, cli: &Path, mut args: Value) -> CallToolResult {
+    async fn call(&self, cli: &Path, args: Value) -> CallToolResult {
+        self.served("render_board_png", cli, args).await
+    }
+
+    pub(in crate::tools) async fn served(
+        &self,
+        tool: &str,
+        cli: &Path,
+        mut args: Value,
+    ) -> CallToolResult {
         args["board"] = json!(self.board);
         let handler = crate::test_handler(ServerConfig {
             kicad_cli: cli.display().to_string(),
@@ -64,7 +73,7 @@ impl Case {
         })
         .await
         .unwrap();
-        crate::test_support::served_call(&handler, "render_board_png", args).await
+        crate::test_support::served_call(&handler, tool, args).await
     }
 
     /// The report of a render that works.
@@ -85,7 +94,7 @@ impl Case {
     }
 
     /// What kicad-cli was asked for. Windows quotes an argument with a comma.
-    fn argv(&self) -> String {
+    pub(in crate::tools) fn argv(&self) -> String {
         std::fs::read_to_string(self.path("argv.txt"))
             .unwrap()
             .replace('"', "")
@@ -99,7 +108,7 @@ impl Case {
 fn picture(region: Option<Region>, mirrored: bool, ground: [u8; 3]) -> BoardPicture {
     BoardPicture {
         outline: Some(OUTLINE),
-        region,
+        frame: region.map_or(Frame::Board, Frame::Part),
         mirrored,
         ground,
     }

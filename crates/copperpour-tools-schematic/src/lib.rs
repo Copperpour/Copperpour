@@ -1,10 +1,12 @@
 //! Schematic editing, analysis, export and ERC tools.
 pub mod tools;
 #[cfg(test)]
+pub(crate) use copperpour_tool_api::app_dirs;
+#[cfg(test)]
 use copperpour_tool_api::kicad_install;
 #[cfg(test)]
 pub(crate) use copperpour_tool_api::router;
-pub(crate) use copperpour_tool_api::{app_dirs, hex, mcp, outcome};
+pub(crate) use copperpour_tool_api::{hex, mcp, outcome};
 
 pub(crate) use copperpour_tool_api::tool;
 

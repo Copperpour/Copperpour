@@ -172,7 +172,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_export",
-        description: "Drawing-sheet fit, Gerber, PDF, SVG, PNG, 3D model, BOM, netlist, pick-and-place, DXF/GenCAD/IPC-2581/ODB++",
+        description: "Drawing-sheet fit, Gerber, PDF, SVG, PNG, visual baselines, 3D model, BOM, netlist, pick-and-place, DXF/GenCAD/IPC-2581/ODB++",
         category: "pcb",
     },
     ToolsetMeta {

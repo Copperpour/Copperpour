@@ -231,7 +231,7 @@ provenance keys:
 
 Saved-snapshot analysis tools (`audit_manufacturing`, `validate_for_manufacturing`,
 `estimate_cost`, `check_3d_models`, `run_design_review`, `get_predefined_sizes`) and
-`render_board_png` and the other `kicad-cli` render/export tools
+`render_board_png`, board visual baselines and other `kicad-cli` render/export tools
 (`export_gerber`, `export_pdf`, `export_svg`, `export_3d`, `export_netlist`,
 `export_position_file`, `export_dxf`, `export_gencad`, `export_ipc2581`,
 `export_odb`, `get_board_2d_view`) always inspect saved files on disk without

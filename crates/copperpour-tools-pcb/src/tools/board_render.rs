@@ -11,24 +11,25 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::cli_refusal::{CliInput, output_refusal};
+use crate::tools::visual_baseline::{MAX_VISUAL_WIDTH, visual_plan_blocked};
 use crate::tools::{
     BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, opt_bool, opt_string, opt_u32,
 };
-use copperpour_render::{BOARD_MARGIN_MM, BoardPicture, Region, RegionRefusal, svg_board_to_png};
+use copperpour_render::{
+    BOARD_MARGIN_MM, BoardPicture, Frame, Region, RegionRefusal, svg_board_to_png,
+};
 use copperpour_sexp::{SexpNode, board, board::Side, bounds::footprint_bounds, parse_sexp};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 #[path = "board_render_tests.rs"]
-mod tests;
-
-const MAX_WIDTH_PX: u32 = 4096;
+pub(super) mod tests;
 
 /// The canvas of KiCad's built-in theme, `LAYER_PCB_BACKGROUND` in
 /// `builtin_color_themes.h`. Its layer colours are chosen for it, and a plot
 /// carries no ground of its own: the silkscreen is hard to read on white.
-const CANVAS: [u8; 3] = [0, 16, 35];
+pub(super) const CANVAS: [u8; 3] = [0, 16, 35];
 const PAPER: [u8; 3] = [255, 255, 255];
 
 pub(super) fn tool() -> ToolDef {
@@ -65,7 +66,7 @@ pub(super) fn tool() -> ToolDef {
                 },
                 "reference": { "type": "string", "description": "Draw this footprint and 2 mm around it, instead of 'region'" },
                 "kiid": { "type": "string", "description": "Exact footprint KIID (UUID) to choose among duplicate references" },
-                "width_px":  { "type": "integer", "description": "Output width in pixels", "default": 1600, "minimum": 1, "maximum": MAX_WIDTH_PX },
+                "width_px":  { "type": "integer", "description": "Output width in pixels", "default": 1600, "minimum": 1, "maximum": MAX_VISUAL_WIDTH },
                 "inline":    { "type": "boolean", "description": "Also return the PNG as an image content block", "default": false },
                 "monochrome": { "type": "boolean", "description": "Render in black on white", "default": false }
             },
@@ -77,7 +78,7 @@ pub(super) fn tool() -> ToolDef {
 }
 
 /// The part of the board a call asks for.
-enum Part {
+pub(super) enum Part {
     Whole,
     Region(Region),
     Footprint {
@@ -98,11 +99,11 @@ struct Request {
 }
 
 /// A saved board, and what of it a call draws.
-struct View {
-    source: String,
-    side: Side,
-    layers: ResolvedLayers,
-    outline: Option<Region>,
+pub(super) struct View {
+    pub(super) source: String,
+    pub(super) side: Side,
+    pub(super) layers: ResolvedLayers,
+    pub(super) outline: Option<Region>,
     region: Option<Region>,
 }
 
@@ -133,13 +134,13 @@ async fn handle_render_board_png(
     };
     let picture = BoardPicture {
         outline: view.outline,
-        region: view.region,
+        frame: view.region.map_or(Frame::Board, Frame::Part),
         mirrored: view.side == Side::Back,
         ground: if request.monochrome { PAPER } else { CANVAS },
     };
     let rendered = match svg_board_to_png(&svg, request.width_px, &picture) {
         Ok(rendered) => rendered,
-        Err(error) => return Ok(render_refusal(&request.part, &error)),
+        Err(error) => return Ok(render_refusal(&request.part, &error, "render_board_png")),
     };
     if let Err(error) = cli::publish_verified_bytes(&request.output, &rendered.png, "PCB PNG").await
     {
@@ -151,19 +152,10 @@ async fn handle_render_board_png(
         "width_px": rendered.width_px,
         "height_px": rendered.height_px,
         "png_bytes": rendered.png.len(),
-        "side": match view.side {
-            Side::Front => "front",
-            Side::Back => "back",
-        },
+        "side": side_name(view.side),
         "layers": view.layers.names,
         "monochrome": request.monochrome,
-        "region": rendered.region.map(|region| {
-            let mm = |value: f64| (value * 1e4).round() / 1e4;
-            json!({
-                "x_min": mm(region.x_min), "y_min": mm(region.y_min),
-                "x_max": mm(region.x_max), "y_max": mm(region.y_max)
-            })
-        })
+        "region": rendered.region.map(region_mm)
     });
     board_source::provenance(
         &mut body,
@@ -174,15 +166,23 @@ async fn handle_render_board_png(
         }),
         board_source::saved_snapshot_evidence(ctx, &request.board),
     );
-    let mut result = CallToolResult::json(&body);
-    if request.inline {
+    Ok(json_with_png(
+        &body,
+        request.inline.then_some(&rendered.png[..]),
+    ))
+}
+
+/// The JSON report, followed by `png` as an image content block when given.
+pub(super) fn json_with_png(body: &Value, png: Option<&[u8]>) -> CallToolResult {
+    let mut result = CallToolResult::json(body);
+    if let Some(png) = png {
         use base64::Engine as _;
-        let data = base64::engine::general_purpose::STANDARD.encode(&rendered.png);
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
         result
             .content
             .extend(CallToolResult::image(data, "image/png").content);
     }
-    Ok(result)
+    result
 }
 
 fn parse_request(args: &Value, board: PathBuf) -> Result<Request, CallToolResult> {
@@ -233,7 +233,7 @@ fn parse_request(args: &Value, board: PathBuf) -> Result<Request, CallToolResult
     })
 }
 
-fn side_arg(args: &Value) -> Result<Option<Side>, CallToolResult> {
+pub(super) fn side_arg(args: &Value) -> Result<Option<Side>, CallToolResult> {
     match opt_string(args, "side")?.as_deref() {
         None => Ok(None),
         Some("front") => Ok(Some(Side::Front)),
@@ -242,13 +242,29 @@ fn side_arg(args: &Value) -> Result<Option<Side>, CallToolResult> {
     }
 }
 
-fn width_arg(args: &Value) -> Result<u32, CallToolResult> {
+pub(super) fn width_arg(args: &Value) -> Result<u32, CallToolResult> {
     let width_px = opt_u32(args, "width_px")?.unwrap_or(1600);
-    if !(1..=MAX_WIDTH_PX).contains(&width_px) {
-        let reason = format!("must be between 1 and {MAX_WIDTH_PX}");
+    if !(1..=MAX_VISUAL_WIDTH).contains(&width_px.into()) {
+        let reason = format!("must be between 1 and {MAX_VISUAL_WIDTH}");
         return Err(invalid_arg("width_px", reason));
     }
     Ok(width_px)
+}
+
+pub(super) fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Front => "front",
+        Side::Back => "back",
+    }
+}
+
+/// `region` for a response, to 0.1 um.
+pub(super) fn region_mm(region: Region) -> Value {
+    let mm = |value: f64| (value * 1e4).round() / 1e4;
+    json!({
+        "x_min": mm(region.x_min), "y_min": mm(region.y_min),
+        "x_max": mm(region.x_max), "y_max": mm(region.y_max)
+    })
 }
 
 fn region_arg(args: &Value) -> Result<Region, CallToolResult> {
@@ -271,7 +287,7 @@ fn region_arg(args: &Value) -> Result<Region, CallToolResult> {
 }
 
 /// The `layers` and `part` of the saved board, from `side` or the one `part` is on.
-async fn view_of_board(
+pub(super) async fn view_of_board(
     input: &CliInput<'_>,
     side: Option<Side>,
     layers: Vec<String>,
@@ -301,7 +317,7 @@ async fn view_of_board(
 }
 
 /// The view as an SVG in board mm, if the board stayed as it was read.
-async fn plot(
+pub(super) async fn plot(
     input: &CliInput<'_>,
     view: &View,
     monochrome: bool,
@@ -447,21 +463,20 @@ fn footprint_of<'a>(
     }
 }
 
-fn render_refusal(part: &Part, error: &anyhow::Error) -> CallToolResult {
+pub(super) fn render_refusal(
+    part: &Part,
+    error: &anyhow::Error,
+    operation: &str,
+) -> CallToolResult {
     let field = match (error.downcast_ref::<RegionRefusal>(), part) {
         (Some(RegionRefusal::TooTall { .. }), _) => "width_px",
         (Some(RegionRefusal::Empty), _) => "layers",
         (Some(_), Part::Footprint { .. }) => "reference",
         (Some(_), _) => "region",
         (None, _) => {
-            let reason =
-                format!("kicad-cli plotted the board but its SVG does not render: {error:#}");
-            return CallToolResult::error_kind(
-                ToolErrorKind::PlanBlocked {
-                    operation: "render_board_png".into(),
-                    reasons: vec![reason.clone()],
-                },
-                reason,
+            return visual_plan_blocked(
+                operation,
+                format!("kicad-cli plotted the board but its SVG does not render: {error:#}"),
             );
         }
     };

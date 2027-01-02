@@ -325,6 +325,8 @@ pub fn tools() -> Vec<ToolDef> {
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
         super::board_render::tool(),
+        super::board_baseline::set_tool(),
+        super::board_baseline::compare_tool(),
         tool!(
             "export_3d",
             "Export the saved .kicad_pcb file on disk (unsaved KiCad editor changes are excluded) \

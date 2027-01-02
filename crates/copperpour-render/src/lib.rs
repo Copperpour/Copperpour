@@ -26,6 +26,8 @@ pub struct Rendered {
     pub height_px: u32,
     /// The rectangle drawn, of a sheet's region or of a board.
     pub region: Option<Region>,
+    /// The box of a board's outline and everything plotted of it.
+    pub board: Option<Region>,
 }
 
 /// The widest render, and the tallest of a region or a board, in pixels.
@@ -69,6 +71,11 @@ impl Region {
             x_max: self.x_max + margin,
             y_max: self.y_max + margin,
         }
+    }
+
+    /// Whether all of `other` is in this rectangle.
+    pub fn contains(self, other: Self) -> bool {
+        self.union(other) == self
     }
 
     fn union(self, other: Self) -> Self {
@@ -172,20 +179,33 @@ pub fn svg_region_to_png(svg: &[u8], width_px: u32, region: Region) -> Result<Re
         width_mm: sheet.x_max,
         height_mm: sheet.y_max,
     })?;
-    paint_region(&tree, svg, width_px, asked, false, GROUND)
+    let drawn = with_whole_strings(svg, asked)?;
+    paint_region(&tree, width_px, drawn, false, GROUND)
 }
 
 /// Room left around a whole board, in mm.
 pub const BOARD_MARGIN_MM: f64 = 2.0;
+
+/// The rectangle of a board that [`svg_board_to_png`] draws.
+#[derive(Clone, Copy, Debug)]
+pub enum Frame {
+    /// The outline and everything plotted, with [`BOARD_MARGIN_MM`] around it.
+    Board,
+    /// A region, grown for text as in [`svg_region_to_png`]. One wholly outside
+    /// the box around the outline and the plot fails with
+    /// [`RegionRefusal::OffBoard`].
+    Part(Region),
+    /// This rectangle whatever is in it, to lie pixel on pixel with an earlier
+    /// picture of it.
+    Exact(Region),
+}
 
 /// What [`svg_board_to_png`] draws of a PCB plot, and how.
 #[derive(Clone, Copy, Debug)]
 pub struct BoardPicture {
     /// The box of the board's outline, which the plotted layers need not draw.
     pub outline: Option<Region>,
-    /// The part to draw; `None` is the outline and everything plotted, with
-    /// [`BOARD_MARGIN_MM`] around it.
-    pub region: Option<Region>,
+    pub frame: Frame,
     /// Turned left to right, as the board looks from the back.
     pub mirrored: bool,
     /// The colour under the plot: red, green and blue.
@@ -193,12 +213,9 @@ pub struct BoardPicture {
 }
 
 /// Rasterize a kicad-cli PCB plot at the given pixel width. The plot is on the
-/// board's own page, so its millimetres are the board file's.
-///
-/// A region is drawn as asked, grown for text as in [`svg_region_to_png`], if
-/// any of it is in the box around the outline and the plot; any other fails with
-/// [`RegionRefusal::OffBoard`], and a plot of nothing, of a board without an
-/// outline, with [`RegionRefusal::Empty`].
+/// board's own page, so its millimetres are the board file's. A plot of nothing,
+/// of a board without an outline, fails with [`RegionRefusal::Empty`] unless the
+/// frame is exact.
 pub fn svg_board_to_png(svg: &[u8], width_px: u32, picture: &BoardPicture) -> Result<Rendered> {
     let tree = parse_svg(svg, width_px)?;
     let mm = |px: f32| f64::from(px) / PX_PER_MM;
@@ -211,36 +228,41 @@ pub fn svg_board_to_png(svg: &[u8], width_px: u32, picture: &BoardPicture) -> Re
     let board = [picture.outline, plotted]
         .into_iter()
         .flatten()
-        .reduce(Region::union)
-        .ok_or(RegionRefusal::Empty)?;
-    let asked = match picture.region {
-        None => board.grown(BOARD_MARGIN_MM),
-        Some(region) if board.intersection(region).is_some() => region,
-        Some(_) => bail!(RegionRefusal::OffBoard { board }),
+        .reduce(Region::union);
+    let drawn = match (picture.frame, board) {
+        (Frame::Exact(region), _) => region,
+        (_, None) => bail!(RegionRefusal::Empty),
+        (Frame::Board, Some(board)) => board.grown(BOARD_MARGIN_MM),
+        (Frame::Part(region), Some(board)) if board.intersection(region).is_some() => {
+            with_whole_strings(svg, region)?
+        }
+        (Frame::Part(_), Some(board)) => bail!(RegionRefusal::OffBoard { board }),
     };
     let [red, green, blue] = picture.ground;
     let ground = tiny_skia::Color::from_rgba8(red, green, blue, u8::MAX);
-    paint_region(&tree, svg, width_px, asked, picture.mirrored, ground)
+    let mut rendered = paint_region(&tree, width_px, drawn, picture.mirrored, ground)?;
+    rendered.board = board;
+    Ok(rendered)
 }
 
-/// Paint `asked`, grown for its text, over the whole picture.
+/// `asked`, grown to hold every string that is at least half inside it.
+fn with_whole_strings(svg: &[u8], asked: Region) -> Result<Region> {
+    let strings = string_boxes(svg)?.into_iter().filter(|string| {
+        string
+            .intersection(asked)
+            .is_some_and(|inside| 2.0 * inside.area() >= string.area())
+    });
+    Ok(strings.fold(asked, Region::union))
+}
+
+/// Paint `drawn` over the whole picture.
 fn paint_region(
     tree: &usvg::Tree,
-    svg: &[u8],
     width_px: u32,
-    asked: Region,
+    drawn: Region,
     mirrored: bool,
     ground: tiny_skia::Color,
 ) -> Result<Rendered> {
-    let drawn = string_boxes(svg)?
-        .into_iter()
-        .filter(|string| {
-            string
-                .intersection(asked)
-                .is_some_and(|inside| 2.0 * inside.area() >= string.area())
-        })
-        .fold(asked, Region::union);
-
     let px_per_mm = f64::from(width_px) / (drawn.x_max - drawn.x_min);
     let height_px = ((drawn.y_max - drawn.y_min) * px_per_mm).round().max(1.0);
     if height_px > f64::from(MAX_SIDE_PX) {
@@ -371,6 +393,7 @@ fn paint(
         width_px,
         height_px,
         region: None,
+        board: None,
     })
 }
 

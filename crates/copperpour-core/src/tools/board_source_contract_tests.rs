@@ -3106,6 +3106,11 @@ async fn stage5_cli_export_and_render_tools_disclose_saved_snapshot_provenance()
             "render_board_png",
             json!({ "board": board_str, "output": out.join("render.png").to_string_lossy() }),
         ),
+        ("set_board_visual_baseline", json!({ "board": board_str })),
+        (
+            "compare_board_visual_baseline",
+            json!({ "board": board_str }),
+        ),
     ] {
         let result = scene.call_with(tool, args).await;
         assert!(!result.is_error, "{tool}: {}", text_of(&result));
@@ -3203,6 +3208,11 @@ async fn stage5_cli_export_and_render_tools_disclose_after_live_observation() {
         (
             "render_board_png",
             json!({ "board": board_str, "output": out.join("render.png").to_string_lossy() }),
+        ),
+        ("set_board_visual_baseline", json!({ "board": board_str })),
+        (
+            "compare_board_visual_baseline",
+            json!({ "board": board_str }),
         ),
     ] {
         let result = scene.call_with(tool, args).await;

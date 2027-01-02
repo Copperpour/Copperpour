@@ -2,7 +2,7 @@
 //! gives the geometry the tests rest on.
 
 use copperpour_render::{
-    BOARD_MARGIN_MM, BoardPicture, Region, RegionRefusal, Rendered, svg_board_to_png,
+    BOARD_MARGIN_MM, BoardPicture, Frame, Region, RegionRefusal, Rendered, svg_board_to_png,
 };
 
 const PLOT: &[u8] =
@@ -17,7 +17,7 @@ const GROUND: [u8; 3] = [0, 16, 35];
 const SILKSCREEN: [u8; 3] = [0xF2, 0xED, 0xA1];
 const PICTURE: BoardPicture = BoardPicture {
     outline: Some(OUTLINE),
-    region: None,
+    frame: Frame::Board,
     mirrored: false,
     ground: GROUND,
 };
@@ -35,8 +35,8 @@ fn refusal(picture: &BoardPicture, svg: &[u8]) -> RegionRefusal {
 /// long, 100 px from the outline's left edge and 70 px from its top.
 #[test]
 fn a_region_is_drawn_in_board_mm_and_mirrored_from_the_back() {
-    let region = Some(OUTLINE);
-    let front = svg_board_to_png(PLOT, 800, &BoardPicture { region, ..PICTURE }).unwrap();
+    let frame = Frame::Part(OUTLINE);
+    let front = svg_board_to_png(PLOT, 800, &BoardPicture { frame, ..PICTURE }).unwrap();
     assert_eq!(front.region, Some(OUTLINE));
     assert_eq!((front.width_px, front.height_px), (800, 870));
     let drawn = pixels(&front);
@@ -50,7 +50,7 @@ fn a_region_is_drawn_in_board_mm_and_mirrored_from_the_back() {
     }
 
     let back = BoardPicture {
-        region,
+        frame,
         mirrored: true,
         ..PICTURE
     };
@@ -92,35 +92,36 @@ fn a_region_is_on_the_board_up_to_its_outline_and_off_it_beyond() {
         x_min: 100.0,
         ..OUTLINE
     });
-    let region = Some(Region {
+    let region = Region {
         x_min: 102.0,
         y_min: 70.0,
         x_max: 112.0,
         y_max: 80.0,
-    });
+    };
+    let frame = Frame::Part(region);
     let empty = BoardPicture {
         outline,
-        region,
+        frame,
         ..PICTURE
     };
     let drawn = svg_board_to_png(PLOT, 100, &empty).unwrap();
-    assert_eq!(drawn.region, region);
+    assert_eq!(drawn.region, Some(region));
     assert!(pixels(&drawn).pixels().all(|pixel| pixel.0 == GROUND));
 
     // Half of this one is past the outline.
-    let over_the_edge = Some(Region {
+    let over_the_edge = Region {
         x_min: 155.0,
         x_max: 165.0,
         ..OUTLINE
-    });
+    };
     let picture = BoardPicture {
-        region: over_the_edge,
+        frame: Frame::Part(over_the_edge),
         ..PICTURE
     };
     let drawn = svg_board_to_png(PLOT, 100, &picture).unwrap();
-    assert_eq!(drawn.region, over_the_edge);
+    assert_eq!(drawn.region, Some(over_the_edge));
 
-    let off = refusal(&BoardPicture { region, ..PICTURE }, PLOT);
+    let off = refusal(&BoardPicture { frame, ..PICTURE }, PLOT);
     assert!(matches!(off, RegionRefusal::OffBoard { .. }), "{off:?}");
     assert!(off.to_string().contains("x 120.0 to 160.0"), "{off}");
 }
@@ -133,4 +134,28 @@ fn a_plot_of_nothing_without_an_outline_is_refused() {
         ..PICTURE
     };
     assert_eq!(refusal(&picture, nothing), RegionRefusal::Empty);
+}
+
+/// J1's reference runs from about (145.9, 92.9) to (147.2, 94).
+#[test]
+fn an_exact_frame_is_neither_grown_for_text_nor_refused() {
+    let cuts_j1 = Region {
+        x_min: 140.0,
+        y_min: 90.0,
+        x_max: 147.0,
+        y_max: 99.0,
+    };
+    let off_board = Region {
+        x_min: 10.0,
+        x_max: 20.0,
+        ..cuts_j1
+    };
+    let draw = |frame| svg_board_to_png(PLOT, 100, &BoardPicture { frame, ..PICTURE }).unwrap();
+    assert!(draw(Frame::Part(cuts_j1)).region.unwrap().x_max > 147.0);
+    for region in [cuts_j1, off_board] {
+        let exact = draw(Frame::Exact(region));
+        assert_eq!(exact.region, Some(region));
+        let board = exact.board.unwrap();
+        assert!(board.contains(OUTLINE) && !region.contains(board));
+    }
 }
