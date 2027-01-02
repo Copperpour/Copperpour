@@ -347,3 +347,52 @@ fn the_custom_design_rules_of_the_named_board_are_read() {
         .unwrap();
     assert_eq!(read, invalid);
 }
+
+/// Writing design rules sends the exact board and payload (including repeated
+/// severities/exclusions and `None` optional sub-messages), and a reply
+/// without rules is an error rather than an empty struct.
+#[test]
+fn the_design_rules_of_the_named_board_are_written() {
+    let payload = kiapi::board::BoardDesignRules {
+        constraints: Some(kiapi::board::MinimumConstraints {
+            min_clearance: Some(kiapi::common::types::Distance { value_nm: 250_000 }),
+            ..Default::default()
+        }),
+        predefined_sizes: None,
+        solder_mask_paste: None,
+        teardrops: None,
+        via_protection: None,
+        severities: vec![kiapi::board::DrcSeveritySetting {
+            rule_type: kiapi::board::DrcErrorType::DrcetClearance as i32,
+            severity: kiapi::common::types::RuleSeverity::RsWarning as i32,
+        }],
+        exclusions: vec![kiapi::board::DrcExclusion {
+            marker: Some(kiapi::board::DrcMarker {
+                error_type: kiapi::board::DrcErrorType::DrcetTrackWidth as i32,
+                ..Default::default()
+            }),
+            comment: "kept".into(),
+        }],
+    };
+    for reply_rules in [Some(payload.clone()), None] {
+        let expected_sent = payload.clone();
+        let held = reply_rules.clone();
+        let (mock, received) = kicad(move |name, value| {
+            assert_eq!(name, "SetBoardDesignRules");
+            let command = kiapi::board::commands::SetBoardDesignRules::decode(value).unwrap();
+            assert_eq!(command.board, Some(doc_for("test.kicad_pcb")));
+            assert_eq!(command.rules, Some(expected_sent.clone()));
+            reply_with(pack_any(
+                &kiapi::board::commands::BoardDesignRulesResponse {
+                    rules: held.clone(),
+                    ..Default::default()
+                },
+                "kiapi.board.commands.BoardDesignRulesResponse",
+            ))
+        });
+        let written = KiCadIpcClient::new(&mock.url)
+            .set_board_design_rules_in(doc_for("test.kicad_pcb"), payload.clone());
+        assert_eq!(written.ok(), reply_rules);
+        assert_eq!(*received.lock().unwrap(), ["SetBoardDesignRules"]);
+    }
+}

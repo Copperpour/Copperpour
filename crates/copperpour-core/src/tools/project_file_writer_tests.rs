@@ -8,6 +8,9 @@
 //! success, and `run_drc` with `sync_live_board` then put every value back.
 //! `create_netclass` now sets its class in the project KiCad holds instead;
 //! `netclass_tests` in `copperpour-tools-pcb` covers that road.
+//! `set_design_rules` now sets live rules over KiCad 11 IPC and refuses
+//! KiCad 10 open boards with `conflict`; `design_rules_live_tests` in
+//! `copperpour-tools-pcb` covers both.
 //!
 //! Eeschema rewrites the project file on save as well, and holds no board, so
 //! the writers also refuse while a KiCad program holds the project lock,
@@ -191,11 +194,6 @@ async fn assert_refused_while_kicad_holds_the_board(tool: &str) {
         "{tool} wrote the project file while KiCad held the board"
     );
     assert_eq!(std::fs::read(&project.board).unwrap(), board_before);
-}
-
-#[tokio::test]
-async fn set_design_rules_refuses_while_kicad_holds_the_board() {
-    assert_refused_while_kicad_holds_the_board("set_design_rules").await;
 }
 
 #[tokio::test]

@@ -1745,10 +1745,14 @@ Refusals are those of `plan_zone_stitching`, plus `invalid_argument` for `spacin
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_rules.rs`](crates/copperpour-tools-pcb/src/tools/pcb_rules.rs)
 
 #### `set_design_rules`
-Set board-level design rules (clearance, trace width, minimum drill size, via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen text height and thickness) in the sibling `.kicad_pro` project file.
+Set board-level design rules (clearance, trace width, minimum drill size, via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen text height and thickness).
+When the exact board is open in KiCad 11, updates the live board over IPC (`source: "ipc"`, `saved: false`, `note`) while preserving unrequested constraints, predefined sizes, solder mask/paste defaults, teardrops, via protection, DRC exclusions, and DRC severities; a no-op skips `SetBoardDesignRules`, and `min_text_thickness` is reported in `changed` as `min_silk_line_width`.
+A check KiCad's API has no name for (`via_stitch_overlap` in 11.0.0-rc1) goes back to `error` on the live board; when its severity was not `error`, `warnings` says so.
+The PCB Editor writes the live rules to `.kicad_pro` when it saves the board, but `kicad-cli api-server` 11.0.0-rc1 does not: after saving, check with `get_design_rules(board_source='saved')` before closing the board.
+While KiCad 10 holds the board open, refuses with `conflict` (never writing `.kicad_pro`, which KiCad would overwrite on save).
+When no live KiCad holds the board (and it was not previously observed live, or KiCad closed it cleanly since), writes the sibling `.kicad_pro` project file (`source: "file"`, `saved: true`, `fallback_reason`), refusing if a KiCad project lock (`~<project>.kicad_pro.lck`) is present or if a board lock is present while IPC is unreachable.
 `min_via_drill` and `min_through_hole_diameter` (KiCad's name) both set Board Setup's "Minimum drill size" ("Minimum through hole" in KiCad 9); giving both with different values is refused with `invalid_argument`.
-`min_text_thickness` is written to `min_silk_line_width` in a project KiCad 11 saved; KiCad 11 checks silkscreen graphics against it too.
-Setting `min_text_thickness` in a section without `meta` records `meta.version` 2 (`changed` lists `meta.version = 2`) even when the value is already there.
+On the file path, `min_text_thickness` is written to `min_silk_line_width` in a project KiCad 11 saved, and setting `min_text_thickness` in a section without `meta` records `meta.version` 2 (`changed` lists `meta.version = 2`) even when the value is already there.
 The board file is not modified.
 
 #### `get_design_rules`

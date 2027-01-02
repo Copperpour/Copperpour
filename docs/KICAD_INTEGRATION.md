@@ -245,6 +245,16 @@ when unreachable, wrong-document refusal when not open, `unsupported_capability`
 KiCad 10); and `auto` reads live on KiCad 11, falls back to the saved file when
 unreachable, not open, or on KiCad 10, and refuses with `unsafe_file_fallback` if the
 board is lost after a live observation.
+`set_design_rules` updates the live board over KiCad 11 IPC (`source: "ipc"`,
+`saved: false`; the PCB Editor's save writes the rules to `.kicad_pro`, the headless
+`kicad-cli api-server` 11.0.0-rc1 one does not) while preserving unrequested constraints,
+optional defaults, DRC exclusions, and the DRC severities KiCad's API can name; refuses
+KiCad 10 open boards with `conflict`; and writes `.kicad_pro` (`source: "file"`,
+`saved: true`, `fallback_reason`) when no live KiCad holds the board. The API has no name
+for `via_stitch_overlap` in 11.0.0-rc1, so a live edit sets that check back to `error`,
+and `warnings` reports it when the severity was another one. `set_custom_rule`
+and `delete_custom_rule` keep their revision-checked `.kicad_dru` writer
+(`SetCustomDesignRules` is not exposed).
 For DRC workflows that need live-board refill and save before `kicad-cli`, see
 [DRC source synchronization](DRC_SYNCHRONIZATION.md).
 
