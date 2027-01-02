@@ -1299,9 +1299,13 @@ pub fn apply_pad_settings_for_side(
             let ((property, zone), margins) = pairs
                 .next()
                 .context("typed footprint builder returned more pads than the library has")?;
-            if carry_10_0_7_fields {
-                pad.fab_property = fab_property(*property) as i32;
-            }
+            // Always set: an update names a pad's property as lost only when it
+            // sends none (`copperpour_ipc::client::ResetSettings`).
+            let property = match carry_10_0_7_fields {
+                true => *property,
+                false => PadFabricationProperty::None,
+            };
+            pad.fab_property = fab_property(property) as i32;
             let stack = pad
                 .pad_stack
                 .as_mut()

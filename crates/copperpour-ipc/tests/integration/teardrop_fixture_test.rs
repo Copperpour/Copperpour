@@ -16,6 +16,9 @@ use crate::teardrop_common::{file_items, settings_in_file};
 
 const CAPTURE: &[u8] = include_bytes!("../fixtures/teardrops_kicad10.ipc.bin");
 const BOARD: &str = include_str!("../fixtures/teardrops_kicad10.kicad_pcb");
+/// J1 pad 1 has an empty list of zone connections; pad 2 has a zone connection,
+/// a fabrication property and teardrop settings.
+const PAD_SETTINGS_BOARD: &str = include_str!("../fixtures/pad_settings_kicad10.kicad_pcb");
 
 fn document() -> kiapi::common::types::DocumentSpecifier {
     kiapi::common::types::DocumentSpecifier {
@@ -279,8 +282,9 @@ fn an_update_that_would_erase_a_vias_teardrop_settings_is_not_sent() {
 }
 
 /// KiCad before 10.0.7 sends neither a via's free flag nor a pad's teardrop
-/// settings, so an update resets both. It goes through, and the client names
-/// what the board text shows was there (#2149).
+/// settings, fabrication property and zone connections, so an update resets
+/// them. It goes through, and the client names what the board text shows was
+/// there (#2149, #2193).
 #[test]
 fn an_update_names_the_settings_an_older_kicad_resets() {
     use kiapi::board::types as board;
@@ -289,14 +293,15 @@ fn an_update_names_the_settings_an_older_kicad_resets() {
             value: value.to_string(),
         })
     };
-    let r1 = |teardrop| {
+    let j1 = |teardrop, fab_property: board::PadFabricationProperty| {
         let pad = board::Pad {
             number: "2".to_string(),
             teardrop,
+            fab_property: fab_property as i32,
             ..Default::default()
         };
         let mut footprint = board::FootprintInstance {
-            id: kiid("11111111-1111-4111-8111-111111111111"),
+            id: kiid("9c396138-d388-4056-815f-374e0f091ce8"),
             definition: Some(board::Footprint {
                 items: vec![builders::pack_any(&pad, "kiapi.board.types.Pad")],
                 ..Default::default()
@@ -306,7 +311,7 @@ fn an_update_names_the_settings_an_older_kicad_resets() {
         footprint.reference_field = Some(board::Field {
             text: Some(board::BoardText {
                 text: Some(kiapi::common::types::Text {
-                    text: "R1".to_string(),
+                    text: "J1".to_string(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -325,8 +330,9 @@ fn an_update_names_the_settings_an_older_kicad_resets() {
     };
     let text = format!(
         "{}\t(via (free yes) (uuid \"free\"))\n\t(via (uuid \"other\"))\n)\n",
-        BOARD.trim_end().strip_suffix(')').unwrap()
+        PAD_SETTINGS_BOARD.trim_end().strip_suffix(')').unwrap()
     );
+    let unsent = board::PadFabricationProperty::PfpUnknown;
     let saved = |contents: &str| {
         reply_with(builders::pack_any(
             &kiapi::common::commands::SavedDocumentResponse {
@@ -353,21 +359,30 @@ fn an_update_names_the_settings_an_older_kicad_resets() {
 
     let named = notes(
         saved(&text),
-        vec![via("free", None), via("other", None), r1(None)],
+        vec![via("free", None), via("other", None), j1(None, unsent)],
         false,
     );
-    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!(named.len(), 4, "{named:?}");
     assert!(named[0].starts_with("the free setting of via(s) free: "));
-    assert!(named[1].starts_with("the teardrop settings of pad(s) R1 (2): "));
+    assert!(named[1].starts_with("the teardrop settings of pad(s) J1 (2): "));
+    assert!(named[2].starts_with("the fabrication property of pad(s) J1 (2): "));
+    assert!(named[3].starts_with("the zone connections of pad(s) J1 (2): "));
+    // A pad built from a library brings the library's fabrication property.
+    let none = board::PadFabricationProperty::PfpNone;
+    let library = notes(saved(&text), vec![j1(None, none)], false);
+    assert_eq!(library, [named[1].clone(), named[3].clone()]);
+    // Only the pads of a footprint in the update are named.
+    assert!(notes(saved(BOARD), vec![j1(None, unsent)], false).is_empty());
     // KiCad kept nothing of a dropped commit, so nothing was reset.
     assert!(notes(saved(&text), vec![via("free", None)], true).is_empty());
     // KiCad 10.0.7 and later send the settings and take them back.
     let settings = Some(board::PadTeardropSettings::default());
-    let newer = vec![via("free", settings), r1(settings)];
+    let newer = vec![via("free", settings), j1(settings, none)];
     assert!(notes(saved(&text), newer, false).is_empty());
-    let unread = notes(saved("(kicad_sch)"), vec![r1(None)], false);
+    let unread = notes(saved("(kicad_sch)"), vec![j1(None, unsent)], false);
     assert_eq!(unread.len(), 1, "{unread:?}");
-    assert!(unread[0].contains("of R1 could not be checked"));
+    let unchecked = "fabrication and zone connection settings of J1 could not be checked";
+    assert!(unread[0].contains(unchecked), "{unread:?}");
     let (server, _) = kicad_saving(saved("(kicad_sch)"));
     let client = KiCadIpcClient::new(&server.url);
     client.note_settings_reset_in(&document(), &[via("free", None)]);
