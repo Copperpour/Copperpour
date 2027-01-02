@@ -50,6 +50,21 @@ cargo build --release -p copperpour
 See [DEV.md](DEV.md) for the architecture guide, tool conventions, and how to add a
 new tool.
 
+### Website
+
+[copperpour.org](https://copperpour.org) is built from `site/` with Vite and needs
+Node.js 24 or newer. Run these commands inside `site/`:
+
+```bash
+npm ci --ignore-scripts
+npm run dev     # preview locally while editing
+npm run build   # optimize SVGs and PNGs, write site/dist/, and check the output
+```
+
+Edit `site/index.html` and the source files in `site/`, not `site/dist/`. GitHub Actions
+builds the site on pull requests that touch `site/` or `.github/workflows/pages.yml`, and
+publishes it from `main`.
+
 ## Markdown prose
 
 Aim for 90 columns when adding or editing prose in Markdown files. The

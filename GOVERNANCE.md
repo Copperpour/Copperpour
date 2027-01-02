@@ -67,6 +67,8 @@ gate: weekly, as part of `release.yml`, on demand, and on a PR when a
 maintainer applies the `run:e2e-kicad` label. `freerouting-jar.yml` runs the
 Freerouting bridge's real-Java tests against the released Freerouting JARs:
 on a PR that touches the bridge, weekly, and on demand. It is not required.
+`pages.yml` builds the website on a PR that touches `site/` or `pages.yml`, and deploys
+it from `main`. It is not required either.
 
 - A contributor's first PR waits for a maintainer to approve its workflow runs
   (GitHub's setting for first-time contributors). Fork PRs run with a read-only

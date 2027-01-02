@@ -1,0 +1,5 @@
+copper.svg, pads.svg, holes.svg, ground-plane.svg, back-copper.svg, flash-sheet.svg, chip.svg, and the board in ../social-card.png come from RoyalBlue54L Feather by Lords Boards, licensed under CERN-OHL-P v2 (LICENSE-RoyalBlue54L.txt).
+Source: https://github.com/LordsBoards/RoyalBlue54L-Feather-Hardware, commit 67bed564cdcc7be94e92d6065d9d64c7662b7829.
+Modified 2027-01-02: plotted by kicad-cli 10.0.9 and recolored; holes, silkscreen and the U4 body redrawn from the board file; schematic cropped with neighboring parts removed.
+
+sheet-before.svg and sheet-after.svg are kicad-cli 10.0.9 plots of an example ESP32-C3 sensor schematic drawn with Copperpour.

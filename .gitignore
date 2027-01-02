@@ -11,6 +11,7 @@ crates/*/target/
 # Transaction journals, active and abandoned.
 .copperpour-transaction-*.json
 dist/
+node_modules/
 
 # Python bytecode. The plugin and packaging scripts are Python; running
 # them (or the plugin tests) writes caches next to the sources, and three

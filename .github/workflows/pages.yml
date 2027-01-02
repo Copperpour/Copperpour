@@ -1,9 +1,14 @@
 name: Website
 
-# Publishes site/ to GitHub Pages. Repository settings must set Pages' source
-# to "GitHub Actions".
+# Builds site/ and publishes it to GitHub Pages. Repository settings must set
+# Pages' source to "GitHub Actions". A pull request only runs the build.
 on:
   push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  pull_request:
     branches: [main]
     paths:
       - 'site/**'
@@ -14,9 +19,10 @@ on:
 
 permissions: {}
 
+# Pull request builds stay out of the deployment queue.
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pages-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   refresh-downloads:
@@ -31,22 +37,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  deploy:
+  # npm packages run in this job, so it cannot deploy.
+  build:
+    name: Build
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/configure-pages@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.15.1"
+      - name: Build
+        working-directory: site
+        run: |
+          npm ci --ignore-scripts
+          npm run build
       - name: Resolve package downloads
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,7 +73,7 @@ jobs:
           if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
               sys.exit(f"Unexpected Copperpour release tag: {tag}")
 
-          page = Path("site/index.html")
+          page = Path("site/dist/index.html")
           template = page.read_text(encoding="utf-8")
           placeholders = re.findall(r'href="([^"]*@release-tag@[^"]*)"', template)
           downloads = {url.replace("@release-tag@", tag) for url in placeholders}
@@ -75,6 +85,20 @@ jobs:
           PY
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: site/dist
+
+  deploy:
+    if: github.event_name != 'release' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
       - id: deployment
         uses: actions/deploy-pages@v5
