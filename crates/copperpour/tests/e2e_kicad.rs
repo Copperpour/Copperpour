@@ -206,6 +206,46 @@ fn selected_layer_pcb_svg_export_through_mcp() {
     assert!(!silk_svg.contains("M120.0000 56.5000\nL160.0000 56.5000"));
 }
 
+/// The box in the refusal holds the board file's outline and KiCad's plot, so a
+/// plot in other millimetres than the file's would make it larger.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn a_board_png_is_drawn_in_board_mm_through_mcp() {
+    let kicad_cli = find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI");
+    let board = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb");
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("board.png");
+    let mut mcp = Mcp::spawn(&kicad_cli);
+    mcp.load("pcb_export");
+    let args = |x_min: f64, side: &str| {
+        json!({
+            "board": board.to_string_lossy(),
+            "output": output.to_string_lossy(),
+            "side": side,
+            "region": {"x_min": x_min, "y_min": 56.5, "x_max": x_min + 40.0, "y_max": 100.0},
+            "width_px": 800
+        })
+    };
+    for side in ["front", "back"] {
+        let drawn = body(&mcp.tool("render_board_png", args(120.0, side)));
+        assert_eq!(drawn["height_px"], 870, "{drawn}");
+        assert_eq!(drawn["region"]["x_min"], 120.0, "{drawn}");
+        let png = std::fs::read(&output).unwrap();
+        assert_eq!(drawn["png_bytes"], png.len());
+    }
+    let off = mcp.request(
+        "tools/call",
+        json!({"name": "render_board_png", "arguments": args(300.0, "front")}),
+    );
+    let off = body(&off["result"]);
+    let message = off["message"].as_str().unwrap();
+    assert!(
+        message.contains("x 120.0 to 160.0, y 56.5 to 100.0"),
+        "{message}"
+    );
+}
+
 /// The viewer finds each layer's plot by the file name KiCad gives it, and the
 /// board's own names for its copper layers are in those names.
 #[test]

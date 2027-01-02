@@ -307,11 +307,11 @@ type Refusal<T> = Result<T, CallToolResult>;
 
 /// A closed rectangle in nanometres.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Region {
-    x_min: i64,
-    y_min: i64,
-    x_max: i64,
-    y_max: i64,
+pub(super) struct Region {
+    pub(super) x_min: i64,
+    pub(super) y_min: i64,
+    pub(super) x_max: i64,
+    pub(super) y_max: i64,
 }
 
 /// How an item lies against the region, when it meets it at all.
@@ -755,7 +755,7 @@ fn strings(args: &Value, field: &str) -> Refusal<Vec<String>> {
     }
 }
 
-fn parse_region(args: &Value) -> Refusal<Region> {
+pub(super) fn parse_region(args: &Value) -> Refusal<Region> {
     let Some(region) = args.get("region").and_then(Value::as_object) else {
         return Err(invalid_arg(
             "region",

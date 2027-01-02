@@ -231,7 +231,9 @@ fn edit_component_body(
 
 /// The optional `kiid` that pins one placed footprint, or the
 /// `invalid_argument` refusal for one that is not a non-empty string.
-pub(super) fn optional_kiid(args: &serde_json::Value) -> Result<Option<String>, CallToolResult> {
+pub(in crate::tools) fn optional_kiid(
+    args: &serde_json::Value,
+) -> Result<Option<String>, CallToolResult> {
     match &args["kiid"] {
         serde_json::Value::Null => Ok(None),
         serde_json::Value::String(value) => {
